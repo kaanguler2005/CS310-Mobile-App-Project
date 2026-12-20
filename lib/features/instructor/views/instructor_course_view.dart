@@ -1,11 +1,12 @@
 import 'package:flutter/material.dart';
 
 import '../../../app/theme/spacing.dart';
-import '../../../data/models/instructor_course.dart';
+import '../../../data/models/instructor_question.dart';
+import '../../../shared/widgets/data_load_error.dart';
 import '../../../shared/widgets/study_page.dart';
 import '../viewmodels/instructor_view_model.dart';
 
-class InstructorCourseView extends StatelessWidget {
+class InstructorCourseView extends StatefulWidget {
   const InstructorCourseView({
     super.key,
     required this.viewModel,
@@ -24,17 +25,33 @@ class InstructorCourseView extends StatelessWidget {
   final ValueChanged<InstructorQuestion>? onAnswers;
 
   @override
+  State<InstructorCourseView> createState() => _InstructorCourseViewState();
+}
+
+class _InstructorCourseViewState extends State<InstructorCourseView> {
+  late Stream<List<InstructorQuestion>> _questions = widget.viewModel
+      .watchQuestions(widget.joinCode);
+
+  @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
 
     return ListenableBuilder(
-      listenable: viewModel,
+      listenable: widget.viewModel,
       builder: (context, child) {
-        final course = viewModel.courseFor(joinCode);
+        final course = widget.viewModel.courseFor(widget.joinCode);
+        if (course == null) {
+          return StudyPage(
+            title: 'Course',
+            onHome: widget.onHome,
+            onProfile: widget.onProfile,
+            child: const Center(child: Text('This course is unavailable.')),
+          );
+        }
         return StudyPage(
           title: course.title,
-          onHome: onHome,
-          onProfile: onProfile,
+          onHome: widget.onHome,
+          onProfile: widget.onProfile,
           child: ListView(
             padding: const EdgeInsets.all(AppSpacing.large),
             children: [
@@ -72,42 +89,56 @@ class InstructorCourseView extends StatelessWidget {
               const SizedBox(height: AppSpacing.large),
               Text('QUESTIONS', style: theme.textTheme.labelMedium),
               const SizedBox(height: AppSpacing.small),
-              if (course.questions.isEmpty) const Text('No questions yet.'),
-              for (final (index, question) in course.questions.indexed)
-                Card.outlined(
-                  clipBehavior: Clip.antiAlias,
-                  child: ListTile(
-                    title: Text(
-                      'Q${index + 1} ${question.title}',
-                      style: const TextStyle(fontWeight: FontWeight.bold),
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                    subtitle: Text(
-                      [
-                        if (question.topic.isNotEmpty) question.topic,
-                        question.audienceLabel,
-                      ].join(', '),
-                    ),
-                    onTap: () {
-                      final openAnswers = onAnswers;
-                      if (openAnswers != null) {
-                        openAnswers(question);
-                        return;
-                      }
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(
-                          content: Text(
-                            'Answers are not available in this preview.',
+              StreamBuilder<List<InstructorQuestion>>(
+                stream: _questions,
+                builder: (context, snapshot) {
+                  if (snapshot.hasError) {
+                    return DataLoadError(
+                      message: 'Questions could not be loaded.',
+                      onRetry: () => setState(() {
+                        _questions = widget.viewModel.watchQuestions(
+                          widget.joinCode,
+                        );
+                      }),
+                    );
+                  }
+                  if (snapshot.connectionState == ConnectionState.waiting) {
+                    return const Center(child: CircularProgressIndicator());
+                  }
+                  final questions = snapshot.data ?? const [];
+                  if (questions.isEmpty) return const Text('No questions yet.');
+                  return Column(
+                    children: [
+                      for (final question in questions)
+                        Card.outlined(
+                          clipBehavior: Clip.antiAlias,
+                          child: ListTile(
+                            title: Text(
+                              'Q${question.number} ${question.prompt}',
+                              style: const TextStyle(
+                                fontWeight: FontWeight.bold,
+                              ),
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                            subtitle: Text(
+                              [
+                                if (question.topic.isNotEmpty) question.topic,
+                                question.audienceLabel,
+                              ].join(', '),
+                            ),
+                            onTap: widget.onAnswers == null
+                                ? null
+                                : () => widget.onAnswers!(question),
                           ),
                         ),
-                      );
-                    },
-                  ),
-                ),
+                    ],
+                  );
+                },
+              ),
               const SizedBox(height: AppSpacing.medium),
               FilledButton(
-                onPressed: onNewQuestion,
+                onPressed: widget.onNewQuestion,
                 child: const Text('Add a question'),
               ),
             ],

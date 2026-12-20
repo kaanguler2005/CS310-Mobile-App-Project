@@ -1,3 +1,5 @@
+import '../../data/models/document_fields.dart';
+
 class Question {
   Question({
     required this.code,
@@ -25,15 +27,15 @@ class Question {
 
   factory Question.fromJson(Map<String, dynamic> json) {
     return Question(
-      code: json['code'] as String,
-      title: json['title'] as String,
-      topic: json['topic'] as String,
-      text: json['text'] as String,
-      status: json['status'] as String,
-      myAnswer: (json['myAnswer'] ?? '') as String,
-      grade: (json['grade'] ?? '') as String,
-      comments: (json['comments'] ?? '') as String,
-      gradedBy: (json['gradedBy'] ?? '') as String,
+      code: storedTextField(json['code']),
+      title: storedTextField(json['title'], fallback: 'Untitled question'),
+      topic: storedTextField(json['topic']),
+      text: storedTextField(json['text']),
+      status: storedTextField(json['status'], fallback: 'To do'),
+      myAnswer: storedTextField(json['myAnswer']),
+      grade: storedTextField(json['grade']),
+      comments: storedTextField(json['comments']),
+      gradedBy: storedTextField(json['gradedBy']),
     );
   }
 

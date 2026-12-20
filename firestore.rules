@@ -1,0 +1,79 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isSelf(uid) {
+      return request.auth != null && request.auth.uid == uid;
+    }
+
+    function isInstructor() {
+      return request.auth != null &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role
+          == 'instructor';
+    }
+
+    function ownsCourse(courseId) {
+      return isInstructor() &&
+        get(/databases/$(database)/documents/courses/$(courseId)).data.ownerId
+          == request.auth.uid;
+    }
+
+    function validProfileFields(data) {
+      return (!('displayName' in data) || data.displayName is string) &&
+        (!('photoUrl' in data) || data.photoUrl is string);
+    }
+
+    match /users/{uid} {
+      allow get: if isSelf(uid);
+      allow create: if isSelf(uid) &&
+        request.resource.data.keys().hasOnly(['displayName', 'photoUrl', 'role']) &&
+        (!('role' in request.resource.data) ||
+          request.resource.data.role == 'student') &&
+        validProfileFields(request.resource.data);
+      allow update: if isSelf(uid) &&
+        request.resource.data.diff(resource.data).affectedKeys()
+          .hasOnly(['displayName', 'photoUrl']) &&
+        validProfileFields(request.resource.data);
+    }
+
+    match /courses/{courseId} {
+      allow get, list: if isInstructor() && resource.data.ownerId == request.auth.uid;
+      allow create: if isInstructor() &&
+        request.resource.data.keys().hasOnly([
+          'ownerId', 'title', 'description', 'studentCount', 'questionCount'
+        ]) &&
+        request.resource.data.ownerId == request.auth.uid &&
+        request.resource.data.title is string && request.resource.data.title.size() > 0 &&
+        request.resource.data.description is string &&
+        request.resource.data.studentCount == 0 &&
+        request.resource.data.questionCount == 0;
+      allow update: if isInstructor() && resource.data.ownerId == request.auth.uid &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['questionCount']) &&
+        request.resource.data.questionCount is int &&
+        request.resource.data.questionCount == resource.data.questionCount + 1;
+
+      match /members/{uid} {
+        allow read: if ownsCourse(courseId);
+      }
+
+      match /questions/{questionId} {
+        allow read: if ownsCourse(courseId);
+        allow create: if ownsCourse(courseId) &&
+          request.resource.data.keys().hasOnly([
+            'topic', 'prompt', 'number', 'allStudents', 'recipientIds'
+          ]) &&
+          request.resource.data.topic is string &&
+          request.resource.data.prompt is string && request.resource.data.prompt.size() > 0 &&
+          request.resource.data.number is int &&
+          request.resource.data.number ==
+            getAfter(/databases/$(database)/documents/courses/$(courseId)).data.questionCount &&
+          getAfter(/databases/$(database)/documents/courses/$(courseId)).data.questionCount ==
+            get(/databases/$(database)/documents/courses/$(courseId)).data.questionCount + 1 &&
+          request.resource.data.allStudents is bool &&
+          request.resource.data.recipientIds is list &&
+          (request.resource.data.allStudents
+            ? request.resource.data.recipientIds.size() == 0
+            : request.resource.data.recipientIds.size() > 0);
+      }
+    }
+  }
+}

@@ -1,6 +1,9 @@
 import 'package:flutter/material.dart';
 
 import '../../../app/theme/spacing.dart';
+import '../../../data/models/course_member.dart';
+import '../../../data/repositories/instructor_repository.dart';
+import '../../../shared/widgets/data_load_error.dart';
 import '../../../shared/widgets/my_text_field.dart';
 import '../../../shared/widgets/study_page.dart';
 import '../viewmodels/instructor_view_model.dart';
@@ -29,7 +32,11 @@ class _NewQuestionViewState extends State<NewQuestionView> {
   final _form = GlobalKey<FormState>();
   final _topic = TextEditingController();
   final _question = TextEditingController();
-  final _selectedStudents = <int>{};
+  final _selectedStudents = <String>{};
+  late Stream<List<CourseMember>> _members = widget.viewModel.watchMembers(
+    widget.joinCode,
+  );
+  bool _saving = false;
   _Audience _audience = _Audience.all;
   String? _audienceError;
 
@@ -40,7 +47,8 @@ class _NewQuestionViewState extends State<NewQuestionView> {
     super.dispose();
   }
 
-  void _send() {
+  Future<void> _send() async {
+    if (_saving) return;
     final validPrompt = _form.currentState!.validate();
     final missingStudents =
         _audience == _Audience.selected && _selectedStudents.isEmpty;
@@ -49,21 +57,34 @@ class _NewQuestionViewState extends State<NewQuestionView> {
     });
     if (!validPrompt || missingStudents) return;
 
-    widget.viewModel.addQuestion(
-      widget.joinCode,
-      topic: _topic.text,
-      prompt: _question.text,
-      recipients: _audience == _Audience.all ? null : _selectedStudents,
-    );
+    FocusScope.of(context).unfocus();
+    setState(() => _saving = true);
+    try {
+      await widget.viewModel.addQuestion(
+        widget.joinCode,
+        topic: _topic.text,
+        prompt: _question.text,
+        recipients: _audience == _Audience.all ? null : _selectedStudents,
+      );
+    } catch (error) {
+      if (!mounted) return;
+      final message = error is CourseDataException
+          ? error.message
+          : 'Could not save the question. Check your connection and try again.';
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(message)));
+      setState(() => _saving = false);
+      return;
+    }
+    if (!mounted) return;
     Navigator.pop(context);
+    ScaffoldMessenger.of(context)
+        .showSnackBar(const SnackBar(content: Text('Question saved.')));
   }
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final studentCount = widget.viewModel
-        .courseFor(widget.joinCode)
-        .studentCount;
     final audienceError = _audienceError;
 
     return StudyPage(
@@ -108,44 +129,60 @@ class _NewQuestionViewState extends State<NewQuestionView> {
                   title: Text('All students in the course'),
                   contentPadding: EdgeInsets.zero,
                 ),
-                RadioListTile<_Audience>(
+                const RadioListTile<_Audience>(
                   value: _Audience.selected,
-                  enabled: studentCount != 0,
-                  title: const Text('Only the students I pick'),
-                  subtitle: studentCount == 0
-                      ? const Text('No students have joined yet.')
-                      : null,
+                  title: Text('Only the students I pick'),
                   contentPadding: EdgeInsets.zero,
                 ),
               ],
             ),
           ),
           if (_audience == _Audience.selected)
-            ConstrainedBox(
-              constraints: const BoxConstraints(maxHeight: 240),
-              child: ListView.builder(
-                shrinkWrap: true,
-                primary: false,
-                itemCount: studentCount,
-                itemBuilder: (context, index) {
-                  final number = index + 1;
-                  return CheckboxListTile(
-                    title: Text('Student $number'),
-                    value: _selectedStudents.contains(number),
-                    controlAffinity: ListTileControlAffinity.leading,
-                    onChanged: (checked) {
-                      setState(() {
-                        if (checked == true) {
-                          _selectedStudents.add(number);
-                        } else {
-                          _selectedStudents.remove(number);
-                        }
-                        _audienceError = null;
-                      });
-                    },
+            StreamBuilder<List<CourseMember>>(
+              stream: _members,
+              builder: (context, snapshot) {
+                if (snapshot.hasError) {
+                  return DataLoadError(
+                    message: 'Students could not be loaded.',
+                    onRetry: () => setState(() {
+                      _members = widget.viewModel.watchMembers(widget.joinCode);
+                    }),
                   );
-                },
-              ),
+                }
+                if (snapshot.connectionState == ConnectionState.waiting) {
+                  return const Center(child: CircularProgressIndicator());
+                }
+                final members = snapshot.data ?? const [];
+                if (members.isEmpty) {
+                  return const Text('No students have joined yet.');
+                }
+                return ConstrainedBox(
+                  constraints: const BoxConstraints(maxHeight: 240),
+                  child: ListView.builder(
+                    shrinkWrap: true,
+                    primary: false,
+                    itemCount: members.length,
+                    itemBuilder: (context, index) {
+                      final member = members[index];
+                      return CheckboxListTile(
+                        title: Text(member.displayName),
+                        value: _selectedStudents.contains(member.uid),
+                        controlAffinity: ListTileControlAffinity.leading,
+                        onChanged: (checked) {
+                          setState(() {
+                            if (checked == true) {
+                              _selectedStudents.add(member.uid);
+                            } else {
+                              _selectedStudents.remove(member.uid);
+                            }
+                            _audienceError = null;
+                          });
+                        },
+                      );
+                    },
+                  ),
+                );
+              },
             ),
           if (audienceError != null)
             Text(
@@ -155,7 +192,10 @@ class _NewQuestionViewState extends State<NewQuestionView> {
               ),
             ),
           const SizedBox(height: AppSpacing.large),
-          FilledButton(onPressed: _send, child: const Text('Send to students')),
+          FilledButton(
+            onPressed: _saving ? null : _send,
+            child: Text(_saving ? 'Saving…' : 'Send to students'),
+          ),
         ],
       ),
     );

@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:firebase_auth/firebase_auth.dart';
 
 import '../../../app/theme/spacing.dart';
 import '../../../shared/widgets/my_text_field.dart';
@@ -11,7 +12,7 @@ class NewPasswordView extends StatefulWidget {
     required this.onComplete,
   });
 
-  final ValueChanged<String> onSave;
+  final Future<void> Function(String) onSave;
   final VoidCallback onComplete;
 
   @override
@@ -22,6 +23,7 @@ class _NewPasswordViewState extends State<NewPasswordView> {
   final _form = GlobalKey<FormState>();
   final _password = TextEditingController();
   final _repeat = TextEditingController();
+  bool _saving = false;
 
   @override
   void dispose() {
@@ -31,15 +33,29 @@ class _NewPasswordViewState extends State<NewPasswordView> {
   }
 
   Future<void> _save() async {
-    if (!_form.currentState!.validate()) return;
+    if (_saving || !_form.currentState!.validate()) return;
     FocusScope.of(context).unfocus();
-    widget.onSave(_password.text);
+    setState(() => _saving = true);
+    try {
+      await widget.onSave(_password.text);
+    } catch (error) {
+      if (!mounted) return;
+      final message =
+          error is FirebaseAuthException &&
+              error.code == 'requires-recent-login'
+          ? 'Log in again before changing your password.'
+          : 'Could not change the password. Try again.';
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(message)));
+      setState(() => _saving = false);
+      return;
+    }
+    if (!mounted) return;
     await showDialog<void>(
       context: context,
       barrierDismissible: false,
       builder: (dialogContext) => AlertDialog(
         title: const Text('Password changed'),
-        content: const Text('You can log in with it now.'),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(dialogContext),
@@ -86,7 +102,10 @@ class _NewPasswordViewState extends State<NewPasswordView> {
             onFieldSubmitted: (_) => _save(),
           ),
           const SizedBox(height: AppSpacing.large),
-          FilledButton(onPressed: _save, child: const Text('Save')),
+          FilledButton(
+            onPressed: _saving ? null : _save,
+            child: const Text('Save'),
+          ),
         ],
       ),
     );

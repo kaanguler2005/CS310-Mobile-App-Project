@@ -100,7 +100,7 @@ class _EditProfileDialog extends StatefulWidget {
   const _EditProfileDialog({required this.profile, required this.onSave});
 
   final StudyProfile profile;
-  final void Function(String name, String photoUrl) onSave;
+  final Future<void> Function(String name, String photoUrl) onSave;
 
   @override
   State<_EditProfileDialog> createState() => _EditProfileDialogState();
@@ -130,10 +130,25 @@ class _EditProfileDialogState extends State<_EditProfileDialog> {
     return null;
   }
 
-  void _save() {
-    if (!_form.currentState!.validate()) return;
-    widget.onSave(_name.text, _photo.text);
-    Navigator.pop(context);
+  bool _saving = false;
+  String? _saveError;
+
+  Future<void> _save() async {
+    if (_saving || !_form.currentState!.validate()) return;
+    setState(() {
+      _saving = true;
+      _saveError = null;
+    });
+    try {
+      await widget.onSave(_name.text, _photo.text);
+      if (mounted) Navigator.pop(context);
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _saving = false;
+        _saveError = 'Could not save the profile. Try again.';
+      });
+    }
   }
 
   @override
@@ -164,6 +179,7 @@ class _EditProfileDialogState extends State<_EditProfileDialog> {
               textInputAction: TextInputAction.done,
               onFieldSubmitted: (_) => _save(),
             ),
+            if (_saveError case final message?) Text(message),
           ],
         ),
       ),
@@ -172,7 +188,10 @@ class _EditProfileDialogState extends State<_EditProfileDialog> {
           onPressed: () => Navigator.pop(context),
           child: const Text('Cancel'),
         ),
-        FilledButton(onPressed: _save, child: const Text('Save')),
+        FilledButton(
+          onPressed: _saving ? null : _save,
+          child: const Text('Save'),
+        ),
       ],
     );
   }
