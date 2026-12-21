@@ -1,9 +1,10 @@
 import 'package:flutter/material.dart';
-
-import '../../../app/theme/colors.dart';
+import 'package:provider/provider.dart';
 
 import '../../../app/app_nav.dart';
-import '../data/student_profile.dart';
+import '../../../app/theme/colors.dart';
+import '../../../models/flashcard.dart';
+import '../../../providers/flashcard_provider.dart';
 import 'new_flashcard_page.dart';
 
 class FlashcardsPage extends StatefulWidget {
@@ -14,18 +15,42 @@ class FlashcardsPage extends StatefulWidget {
 }
 
 class _FlashcardsPageState extends State<FlashcardsPage> {
-  final String tapMSG = "tap to see the answer";
-  bool _mine = true;
-  int _tappedIndex = -1;
-  final Profile profile = Profile();
+  bool _mine = true; // local UI state only
+  String? _revealedId; // local UI state only
 
-  @override
-  void dispose() {
-    super.dispose();
+  void _openForm([Flashcard? card]) {
+    Navigator.push(
+      context,
+      MaterialPageRoute<void>(builder: (_) => NewFlashcardPage(existing: card)),
+    );
+  }
+
+  void _snack(String text) {
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
+  }
+
+  Future<void> _delete(FlashcardProvider p, Flashcard card) async {
+    final ok = await p.remove(card);
+    if (mounted) _snack(ok ? 'Flashcard deleted.' : 'Could not delete the card.');
+  }
+
+  Future<void> _toggleShare(FlashcardProvider p, Flashcard card) async {
+    final ok = await p.setShared(card, !card.isShared);
+    if (!mounted) return;
+    _snack(
+      !ok
+          ? 'Could not update the card.'
+          : card.isShared
+          ? 'Card is no longer shared.'
+          : 'Card shared with everyone.',
+    );
   }
 
   @override
   Widget build(BuildContext context) {
+    final p = context.watch<FlashcardProvider>();
+    final cards = _mine ? p.mine : p.shared;
+
     return Scaffold(
       appBar: AppBar(
         title: const Text(
@@ -37,16 +62,12 @@ class _FlashcardsPageState extends State<FlashcardsPage> {
           IconButton(
             icon: const Icon(Icons.home),
             tooltip: 'Home',
-            onPressed: () {
-              AppNav.goHome?.call();
-            },
+            onPressed: () => AppNav.goHome?.call(),
           ),
           IconButton(
             icon: const Icon(Icons.person),
             tooltip: 'Profile',
-            onPressed: () {
-              AppNav.openProfile?.call();
-            },
+            onPressed: () => AppNav.openProfile?.call(),
           ),
         ],
       ),
@@ -55,240 +76,143 @@ class _FlashcardsPageState extends State<FlashcardsPage> {
           padding: const EdgeInsets.all(12),
           child: Column(
             children: [
-              SizedBox(height: 8),
+              const SizedBox(height: 8),
               Row(
                 children: [
-                  Expanded(
-                    child: OutlinedButton(
-                      style: OutlinedButton.styleFrom(
-                        foregroundColor: _mine ? Colors.white : Colors.grey,
-                        backgroundColor: _mine
-                            ? AppColors.primary
-                            : Colors.grey.shade200,
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(12),
-                        ),
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 24,
-                          vertical: 12,
-                        ),
-                      ),
-                      onPressed: () {
-                        setState(() {
-                          _mine = true;
-                          _tappedIndex = -1;
-                        });
-                      },
-                      child: const Text(
-                        'Mine',
-                        style: TextStyle(fontWeight: FontWeight.bold),
-                      ),
-                    ),
-                  ),
-                  Expanded(
-                    child: ElevatedButton(
-                      onPressed: () {
-                        setState(() {
-                          _mine = false;
-                          _tappedIndex = -1;
-                        });
-                      },
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: _mine
-                            ? Colors.grey.shade200
-                            : AppColors.primary,
-                        foregroundColor: _mine ? Colors.grey : Colors.white,
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(12),
-                        ),
-                        minimumSize: const Size(100, 40),
-                        textStyle: const TextStyle(
-                          fontSize: 16,
-                          fontWeight: FontWeight.bold,
-                        ),
-                      ),
-                      child: Container(
-                        alignment: Alignment.center,
-                        child: const Text('Shared'),
-                      ),
-                    ),
-                  ),
+                  Expanded(child: _tab('Mine', true)),
+                  const SizedBox(width: 8),
+                  Expanded(child: _tab('Shared', false)),
                 ],
               ),
-
-              SizedBox(height: 8),
-              Expanded(
-                child: ListView.builder(
-                  itemCount: _mine
-                      ? profile.mineFlashcards.length
-                      : profile.sharedFlashcards.length,
-                  itemBuilder: (context, index) {
-                    return ListTile(
-                      title: SizedBox(
-                        width: double.infinity,
-                        child: Card(
-                          child: Padding(
-                            padding: const EdgeInsets.all(12),
-                            child: Column(
-                              mainAxisAlignment: MainAxisAlignment.start,
-                              children: [
-                                Container(
-                                  alignment: Alignment.bottomLeft,
-                                  child: Row(
-                                    mainAxisAlignment:
-                                        MainAxisAlignment.spaceBetween,
-                                    children: [
-                                      Expanded(
-                                        child: Text(
-                                          _mine
-                                              ? profile
-                                                    .mineFlashcards[index]
-                                                    .question
-                                              : profile
-                                                    .sharedFlashcards[index]
-                                                    .question,
-                                          style: TextStyle(
-                                            color: Colors.black,
-                                            fontWeight: FontWeight.bold,
-                                          ),
-                                        ),
-                                      ),
-                                      Row(
-                                        children: [
-                                          Container(
-                                            alignment: Alignment.centerLeft,
-                                            child: TextButton(
-                                              onPressed: () {
-                                                ScaffoldMessenger.of(
-                                                  context,
-                                                ).showSnackBar(
-                                                  const SnackBar(
-                                                    content: Text(
-                                                      'TODO flashcard to be shared',
-                                                    ),
-                                                  ),
-                                                );
-                                              },
-                                              child: const Text(
-                                                "Share",
-                                                style: TextStyle(
-                                                  color: AppColors.primary,
-                                                  fontWeight: FontWeight.bold,
-                                                ),
-                                              ),
-                                            ),
-                                          ),
-                                          Container(
-                                            alignment: Alignment.centerLeft,
-                                            child: TextButton(
-                                              onPressed: () {
-                                                setState(() {
-                                                  if (_mine) {
-                                                    profile.mineFlashcards
-                                                        .removeAt(index);
-                                                  } else {
-                                                    profile.sharedFlashcards
-                                                        .removeAt(index);
-                                                  }
-                                                  _tappedIndex = -1;
-                                                });
-                                                ScaffoldMessenger.of(
-                                                  context,
-                                                ).showSnackBar(
-                                                  const SnackBar(
-                                                    content: Text(
-                                                      'Flashcard deleted.',
-                                                    ),
-                                                  ),
-                                                );
-                                              },
-                                              child: const Text(
-                                                "Delete",
-                                                style: TextStyle(
-                                                  color: AppColors.primary,
-                                                  fontWeight: FontWeight.bold,
-                                                ),
-                                              ),
-                                            ),
-                                          ),
-                                        ],
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                                SizedBox(height: 4),
-                                Container(
-                                  alignment: Alignment.bottomLeft,
-                                  child: TextButton(
-                                    onPressed: () {
-                                      setState(() {
-                                        if (_tappedIndex == index) {
-                                          _tappedIndex = -1;
-                                        } else {
-                                          _tappedIndex = index;
-                                        }
-                                      });
-                                    },
-                                    child: Text(
-                                      _mine
-                                          ? (_tappedIndex == index
-                                                ? profile
-                                                      .mineFlashcards[index]
-                                                      .answer
-                                                : tapMSG)
-                                          : (_tappedIndex == index
-                                                ? profile
-                                                      .sharedFlashcards[index]
-                                                      .answer
-                                                : tapMSG),
-                                    ),
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ),
-                      ),
-                    );
-                  },
-                ),
-              ),
-              const SizedBox(height: 24),
+              const SizedBox(height: 8),
+              Expanded(child: _body(p, cards)),
+              const SizedBox(height: 16),
               SizedBox(
                 width: double.infinity,
                 child: ElevatedButton(
                   onPressed: () {
                     setState(() {
-                      _tappedIndex = -1;
                       _mine = true;
+                      _revealedId = null;
                     });
-                    Navigator.push(
-                      context,
-                      MaterialPageRoute<void>(
-                        builder: (context) => const NewFlashcardPage(),
-                      ),
-                    );
+                    _openForm();
                   },
                   style: ElevatedButton.styleFrom(
                     backgroundColor: AppColors.primary,
                     foregroundColor: Colors.white,
+                    minimumSize: const Size(150, 55),
                     shape: RoundedRectangleBorder(
                       borderRadius: BorderRadius.circular(12),
                     ),
-                    minimumSize: const Size(150, 55),
                     textStyle: const TextStyle(
                       fontSize: 16,
                       fontWeight: FontWeight.bold,
                     ),
                   ),
-                  child: Container(
-                    alignment: Alignment.center,
-                    child: const Text('Add a new card'),
-                  ),
+                  child: const Text('Add a new card'),
                 ),
               ),
             ],
           ),
+        ),
+      ),
+    );
+  }
+
+  Widget _tab(String label, bool mine) {
+    final selected = _mine == mine;
+    return ElevatedButton(
+      onPressed: () => setState(() {
+        _mine = mine;
+        _revealedId = null;
+      }),
+      style: ElevatedButton.styleFrom(
+        backgroundColor: selected ? AppColors.primary : Colors.grey.shade200,
+        foregroundColor: selected ? Colors.white : Colors.grey,
+        minimumSize: const Size(100, 40),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+        textStyle: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+      ),
+      child: Text(label),
+    );
+  }
+
+  /// Loading, error and empty states, then the list.
+  Widget _body(FlashcardProvider p, List<Flashcard> cards) {
+    if (p.status == LoadStatus.loading) {
+      return const Center(child: CircularProgressIndicator());
+    }
+    if (p.status == LoadStatus.error) {
+      return Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(p.errorMessage, textAlign: TextAlign.center),
+            const SizedBox(height: 12),
+            OutlinedButton(onPressed: p.retry, child: const Text('Try again')),
+          ],
+        ),
+      );
+    }
+    if (cards.isEmpty) {
+      return Center(
+        child: Text(
+          _mine
+              ? 'You have no flashcards yet.\nTap "Add a new card" to create one.'
+              : 'Nobody has shared a flashcard yet.',
+          textAlign: TextAlign.center,
+        ),
+      );
+    }
+    return ListView.builder(
+      itemCount: cards.length,
+      itemBuilder: (context, i) => _card(p, cards[i]),
+    );
+  }
+
+  Widget _card(FlashcardProvider p, Flashcard card) {
+    final revealed = _revealedId == card.id;
+    final bold = const TextStyle(
+      color: AppColors.primary,
+      fontWeight: FontWeight.bold,
+    );
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              card.question,
+              style: const TextStyle(
+                color: Colors.black,
+                fontWeight: FontWeight.bold,
+              ),
+            ),
+            TextButton(
+              onPressed: () =>
+                  setState(() => _revealedId = revealed ? null : card.id),
+              child: Text(revealed ? card.answer : 'tap to see the answer'),
+            ),
+            if (_mine)
+              Row(
+                mainAxisAlignment: MainAxisAlignment.end,
+                children: [
+                  TextButton(
+                    onPressed: () => _toggleShare(p, card),
+                    child: Text(card.isShared ? 'Unshare' : 'Share', style: bold),
+                  ),
+                  TextButton(
+                    onPressed: () => _openForm(card),
+                    child: Text('Edit', style: bold),
+                  ),
+                  TextButton(
+                    onPressed: () => _delete(p, card),
+                    child: Text('Delete', style: bold),
+                  ),
+                ],
+              ),
+          ],
         ),
       ),
     );
