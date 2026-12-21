@@ -1,8 +1,10 @@
 import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
 
 import '../../../app/theme/spacing.dart';
 import '../../../data/models/instructor_course.dart';
 import '../../../shared/widgets/profile_photo.dart';
+import '../../../shared/widgets/data_load_error.dart';
 import '../../../shared/widgets/study_page.dart';
 import '../../auth/viewmodels/login_view_model.dart';
 import '../viewmodels/instructor_view_model.dart';
@@ -11,7 +13,6 @@ class InstructorHomeView extends StatelessWidget {
   const InstructorHomeView({
     super.key,
     required this.auth,
-    required this.viewModel,
     required this.onHome,
     required this.onProfile,
     required this.onNewCourse,
@@ -19,7 +20,6 @@ class InstructorHomeView extends StatelessWidget {
   });
 
   final LoginViewModel auth;
-  final InstructorViewModel viewModel;
   final VoidCallback onHome;
   final VoidCallback onProfile;
   final VoidCallback onNewCourse;
@@ -28,6 +28,7 @@ class InstructorHomeView extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final viewModel = context.watch<InstructorViewModel>();
     return StudyPage(
       title: 'My courses',
       showBack: false,
@@ -38,7 +39,7 @@ class InstructorHomeView extends StatelessWidget {
         children: [
           Expanded(
             child: ListenableBuilder(
-              listenable: Listenable.merge([auth, viewModel]),
+              listenable: auth,
               builder: (context, child) {
                 final profile = auth.activeProfile;
                 if (profile == null) return const SizedBox.shrink();
@@ -66,22 +67,33 @@ class InstructorHomeView extends StatelessWidget {
                       ],
                     ),
                     const SizedBox(height: AppSpacing.large),
-                    for (final course in viewModel.courses)
-                      Card.outlined(
-                        clipBehavior: Clip.antiAlias,
-                        child: ListTile(
-                          title: Text(
-                            course.title,
-                            style: const TextStyle(fontWeight: FontWeight.bold),
+                    if (viewModel.loading)
+                      const Center(child: CircularProgressIndicator())
+                    else if (viewModel.error case final message?)
+                      DataLoadError(message: message, onRetry: viewModel.retry)
+                    else if (viewModel.courses.isEmpty)
+                      const Text(
+                        'No courses yet. Create a course to get started.',
+                      )
+                    else
+                      for (final course in viewModel.courses)
+                        Card.outlined(
+                          clipBehavior: Clip.antiAlias,
+                          child: ListTile(
+                            title: Text(
+                              course.title,
+                              style: const TextStyle(
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
+                            subtitle: Text(
+                              'Code: ${course.joinCode}\n'
+                              '${course.studentCount} students, '
+                              '${course.questionCount} questions',
+                            ),
+                            onTap: () => onOpenCourse(course),
                           ),
-                          subtitle: Text(
-                            'Code: ${course.joinCode}\n'
-                            '${course.studentCount} students, '
-                            '${course.questions.length} questions',
-                          ),
-                          onTap: () => onOpenCourse(course),
                         ),
-                      ),
                   ],
                 );
               },

@@ -1,12 +1,50 @@
+import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:studytrack/app/app.dart';
+import 'package:studytrack/data/models/study_profile.dart';
+import 'package:studytrack/data/services/firebase_session_service.dart';
 import 'package:studytrack/features/auth/viewmodels/login_view_model.dart';
+
+class _TestSession implements FirebaseSessionService {
+  @override
+  Stream<User?> get sessionChanges => Stream.value(null);
+
+  @override
+  Stream<StudyProfile> watchProfile(User user) => const Stream.empty();
+
+  @override
+  Future<void> signIn(String email, String password) async {
+    throw FirebaseAuthException(code: 'invalid-credential');
+  }
+
+  @override
+  Future<void> changePassword(String password) async {}
+
+  @override
+  Future<void> sendPasswordReset(String email) async {}
+
+  @override
+  Future<void> signOut() async {}
+
+  @override
+  Future<void> updateProfile(String uid, String name, String photoUrl) async {}
+}
+
+Widget _buildApp() => StudyTrackApp(
+  sessionService: _TestSession(),
+  repositoryFor: (_) => throw StateError('No instructor is signed in.'),
+);
 
 void main() {
   group('LoginViewModel', () {
-    final viewModel = LoginViewModel();
+    late LoginViewModel viewModel;
+
+    setUp(() {
+      viewModel = LoginViewModel(_TestSession());
+    });
+    tearDown(() => viewModel.dispose());
 
     test('validates email', () {
       expect(viewModel.validateEmail(''), 'Enter your email.');
@@ -23,8 +61,9 @@ void main() {
     });
   });
 
-  testWidgets('shows login screen', (tester) async {
-    await tester.pumpWidget(const StudyTrackApp());
+  testWidgets('shows login screen after auth state loads', (tester) async {
+    await tester.pumpWidget(_buildApp());
+    await tester.pumpAndSettle();
 
     expect(find.text('StudyTrack'), findsOneWidget);
     expect(find.text('Email'), findsOneWidget);
@@ -33,7 +72,8 @@ void main() {
   });
 
   testWidgets('shows validation errors for empty form', (tester) async {
-    await tester.pumpWidget(const StudyTrackApp());
+    await tester.pumpWidget(_buildApp());
+    await tester.pumpAndSettle();
 
     await tester.tap(find.widgetWithText(FilledButton, 'Log in'));
     await tester.pump();
@@ -42,27 +82,16 @@ void main() {
     expect(find.text('Enter your password.'), findsOneWidget);
   });
 
-  testWidgets('shows error for wrong credentials', (tester) async {
-    await tester.pumpWidget(const StudyTrackApp());
+  testWidgets('shows error for Firebase invalid credentials', (tester) async {
+    await tester.pumpWidget(_buildApp());
+    await tester.pumpAndSettle();
 
     final fields = find.byType(TextFormField);
     await tester.enterText(fields.at(0), 'student@example.com');
     await tester.enterText(fields.at(1), 'wrong');
     await tester.tap(find.widgetWithText(FilledButton, 'Log in'));
-    await tester.pump();
+    await tester.pumpAndSettle();
 
     expect(find.text('Wrong email or password. Try again.'), findsOneWidget);
-  });
-
-  testWidgets('signs in with demo account', (tester) async {
-    await tester.pumpWidget(const StudyTrackApp());
-
-    final fields = find.byType(TextFormField);
-    await tester.enterText(fields.at(0), 'student@example.com');
-    await tester.enterText(fields.at(1), 'StudyTrack123');
-    await tester.tap(find.widgetWithText(FilledButton, 'Log in'));
-    await tester.pump();
-
-    expect(find.text('Demo login successful.'), findsOneWidget);
   });
 }

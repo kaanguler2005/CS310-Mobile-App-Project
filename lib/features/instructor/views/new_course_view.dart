@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 
 import '../../../app/theme/spacing.dart';
+import '../../../data/models/instructor_course.dart';
+import '../../../data/repositories/instructor_repository.dart';
 import '../../../shared/widgets/my_text_field.dart';
 import '../../../shared/widgets/study_page.dart';
 import '../viewmodels/instructor_view_model.dart';
@@ -25,6 +27,7 @@ class _NewCourseViewState extends State<NewCourseView> {
   final _form = GlobalKey<FormState>();
   final _title = TextEditingController();
   final _description = TextEditingController();
+  bool _saving = false;
 
   @override
   void dispose() {
@@ -34,12 +37,26 @@ class _NewCourseViewState extends State<NewCourseView> {
   }
 
   Future<void> _create() async {
-    if (!_form.currentState!.validate()) return;
+    if (_saving || !_form.currentState!.validate()) return;
     FocusScope.of(context).unfocus();
-    final course = widget.viewModel.createCourse(
-      _title.text,
-      _description.text,
-    );
+    setState(() => _saving = true);
+    final InstructorCourse course;
+    try {
+      course = await widget.viewModel.createCourse(
+        _title.text,
+        _description.text,
+      );
+    } catch (error) {
+      if (!mounted) return;
+      final message = error is CourseDataException
+          ? error.message
+          : 'Could not save the course. Check your connection and try again.';
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(message)));
+      setState(() => _saving = false);
+      return;
+    }
+    if (!mounted) return;
     await showDialog<void>(
       context: context,
       barrierDismissible: false,
@@ -84,7 +101,10 @@ class _NewCourseViewState extends State<NewCourseView> {
             maxLines: 4,
           ),
           const SizedBox(height: AppSpacing.large),
-          FilledButton(onPressed: _create, child: const Text('Create')),
+          FilledButton(
+            onPressed: _saving ? null : _create,
+            child: Text(_saving ? 'Creating…' : 'Create'),
+          ),
         ],
       ),
     );

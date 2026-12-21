@@ -6,14 +6,9 @@ import '../../../shared/widgets/study_page.dart';
 import '../viewmodels/login_view_model.dart';
 
 class ForgotPasswordView extends StatefulWidget {
-  const ForgotPasswordView({
-    super.key,
-    required this.viewModel,
-    required this.onDemoLinkOpened,
-  });
+  const ForgotPasswordView({super.key, required this.viewModel});
 
   final LoginViewModel viewModel;
-  final ValueChanged<String> onDemoLinkOpened;
 
   @override
   State<ForgotPasswordView> createState() => _ForgotPasswordViewState();
@@ -22,6 +17,7 @@ class ForgotPasswordView extends StatefulWidget {
 class _ForgotPasswordViewState extends State<ForgotPasswordView> {
   final _form = GlobalKey<FormState>();
   final _email = TextEditingController();
+  bool _sending = false;
 
   @override
   void dispose() {
@@ -30,38 +26,35 @@ class _ForgotPasswordViewState extends State<ForgotPasswordView> {
   }
 
   Future<void> _sendLink() async {
-    if (!_form.currentState!.validate()) return;
+    if (_sending || !_form.currentState!.validate()) return;
     FocusScope.of(context).unfocus();
-    final email = widget.viewModel.normalizeEmail(_email.text);
-    final canOpenDemoLink = widget.viewModel.hasDemoAccount(email);
-    final openDemo = await showDialog<bool>(
-      context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: const Text('Check your email'),
-        content: Text(
-          canOpenDemoLink
-              ? 'Open the demo link to preview resetting your password.'
-              : 'Email delivery is simulated in this preview. '
-                    'Use a demo account email to open the reset link.',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(dialogContext, false),
-            child: const Text('OK'),
+    setState(() => _sending = true);
+    try {
+      await widget.viewModel.sendPasswordReset(_email.text);
+      if (!mounted) return;
+      await showDialog<void>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          title: const Text('Check your email'),
+          content: const Text(
+            'If an account uses that address, Firebase will send a reset link.',
           ),
-          if (canOpenDemoLink)
+          actions: [
             TextButton(
-              onPressed: () => Navigator.pop(dialogContext, true),
-              child: const Text('Open demo link'),
+              onPressed: () => Navigator.pop(dialogContext),
+              child: const Text('OK'),
             ),
-        ],
-      ),
-    );
-    if (!mounted || openDemo == null) return;
-    if (openDemo) {
-      widget.onDemoLinkOpened(email);
-    } else {
-      Navigator.pop(context);
+          ],
+        ),
+      );
+      if (mounted) Navigator.pop(context);
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Could not send the link. Try again.')),
+      );
+    } finally {
+      if (mounted) setState(() => _sending = false);
     }
   }
 
@@ -88,7 +81,7 @@ class _ForgotPasswordViewState extends State<ForgotPasswordView> {
           ),
           const SizedBox(height: AppSpacing.large),
           FilledButton(
-            onPressed: _sendLink,
+            onPressed: _sending ? null : _sendLink,
             child: const Text('Send the link'),
           ),
         ],

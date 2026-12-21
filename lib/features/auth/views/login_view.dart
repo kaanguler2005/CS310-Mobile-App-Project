@@ -7,14 +7,12 @@ import '../viewmodels/login_view_model.dart';
 class LoginView extends StatefulWidget {
   const LoginView({
     super.key,
-    this.viewModel,
-    this.onSignedIn,
+    required this.viewModel,
     this.onForgotPassword,
     this.onSignUp,
   });
 
-  final LoginViewModel? viewModel;
-  final VoidCallback? onSignedIn;
+  final LoginViewModel viewModel;
   final VoidCallback? onForgotPassword;
   final VoidCallback? onSignUp;
 
@@ -26,28 +24,19 @@ class _LoginViewState extends State<LoginView> {
   final _formKey = GlobalKey<FormState>();
   final _email = TextEditingController();
   final _password = TextEditingController();
-  late final _localViewModel = LoginViewModel();
-  LoginViewModel get _viewModel => widget.viewModel ?? _localViewModel;
+  LoginViewModel get _viewModel => widget.viewModel;
 
   @override
   void dispose() {
     _email.dispose();
     _password.dispose();
-    if (widget.viewModel == null) _localViewModel.dispose();
     super.dispose();
   }
 
-  void _signIn() {
-    if (!_formKey.currentState!.validate()) return;
+  Future<void> _signIn() async {
+    if (_viewModel.signingIn || !_formKey.currentState!.validate()) return;
     FocusScope.of(context).unfocus();
-    if (!_viewModel.signIn(_email.text, _password.text)) return;
-
-    final onSignedIn = widget.onSignedIn;
-    if (onSignedIn != null) {
-      onSignedIn();
-    } else {
-      _showMessage('Demo login successful.');
-    }
+    await _viewModel.signIn(_email.text, _password.text);
   }
 
   void _showMessage(String message) {
@@ -153,9 +142,14 @@ class _LoginViewState extends State<LoginView> {
                           child: const Text('Forgot password?'),
                         ),
                       ),
-                      FilledButton(
-                        onPressed: _signIn,
-                        child: const Text('Log in'),
+                      ListenableBuilder(
+                        listenable: _viewModel,
+                        builder: (context, child) => FilledButton(
+                          onPressed: _viewModel.signingIn ? null : _signIn,
+                          child: Text(
+                            _viewModel.signingIn ? 'Logging in…' : 'Log in',
+                          ),
+                        ),
                       ),
                       const SizedBox(height: AppSpacing.medium),
                       Text(

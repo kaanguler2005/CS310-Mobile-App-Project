@@ -284,7 +284,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     }
                     ScaffoldMessenger.of(context).showSnackBar(
                       const SnackBar(
-                        content: Text('Account deleted. Goes back to S1.'),
+                        content: Text(
+                          'Account deletion is unavailable in this version.',
+                        ),
                       ),
                     );
                   },

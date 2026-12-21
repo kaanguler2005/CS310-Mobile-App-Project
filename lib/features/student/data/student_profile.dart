@@ -1,14 +1,12 @@
+import '../../../data/models/flashcard.dart';
+
+export '../../../data/models/flashcard.dart';
+
 class SelectedCourse {
   String courseCode;
   String courseName;
   String status;
   SelectedCourse(this.courseCode, this.courseName, this.status);
-}
-
-class Flashcard {
-  String question;
-  String answer;
-  Flashcard(this.question, this.answer);
 }
 
 class Profile {

@@ -1,48 +1,41 @@
-class InstructorQuestion {
-  InstructorQuestion({
-    required this.title,
-    required this.topic,
-    required this.prompt,
-    Set<int>? recipients,
-  }) : recipients = recipients == null ? null : Set.unmodifiable(recipients);
-
-  final String title;
-  final String topic;
-  final String prompt;
-  final Set<int>? recipients;
-
-  String get audienceLabel {
-    final count = recipients?.length;
-    return switch (count) {
-      null => 'all students',
-      1 => '1 student',
-      _ => '$count students',
-    };
-  }
-}
+import 'document_fields.dart';
 
 class InstructorCourse {
-  InstructorCourse({
+  const InstructorCourse({
+    required this.joinCode,
+    required this.ownerId,
     required this.title,
     required this.description,
-    required this.joinCode,
     required this.studentCount,
-    Iterable<InstructorQuestion> questions = const [],
-  }) : questions = List.unmodifiable(questions);
+    required this.questionCount,
+  });
 
+  final String joinCode;
+  final String ownerId;
   final String title;
   final String description;
-  final String joinCode;
   final int studentCount;
-  final List<InstructorQuestion> questions;
+  final int questionCount;
 
-  InstructorCourse withQuestion(InstructorQuestion question) {
+  factory InstructorCourse.fromMap(
+    String documentId,
+    Map<String, Object?> map,
+  ) {
     return InstructorCourse(
-      title: title,
-      description: description,
-      joinCode: joinCode,
-      studentCount: studentCount,
-      questions: [...questions, question],
+      joinCode: documentId,
+      ownerId: textField(map['ownerId']),
+      title: textField(map['title'], fallback: 'Untitled course'),
+      description: textField(map['description']),
+      studentCount: countField(map['studentCount']),
+      questionCount: countField(map['questionCount']),
     );
   }
+
+  Map<String, Object?> toMap() => {
+    'ownerId': ownerId,
+    'title': title,
+    'description': description,
+    'studentCount': studentCount,
+    'questionCount': questionCount,
+  };
 }

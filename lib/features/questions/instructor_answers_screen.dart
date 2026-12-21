@@ -73,21 +73,23 @@ class _InstructorAnswersScreenState extends State<InstructorAnswersScreen> {
           ),
 
           Expanded(
-            child: ListView.builder(
-              padding: const EdgeInsets.only(left: 16, right: 16),
-              itemCount: widget.answers.length,
-              itemBuilder: (BuildContext context, int index) {
-                final StudentAnswer answer = widget.answers[index];
-                return CourseCard(
-                  title: answer.studentName,
-                  subtitle: answer.sentAt,
-                  trailing: answer.statusLabel(),
-                  onTap: () {
-                    _openAnswer(answer);
-                  },
-                );
-              },
-            ),
+            child: widget.answers.isEmpty
+                ? const Center(child: Text('No answers yet.'))
+                : ListView.builder(
+                    padding: const EdgeInsets.only(left: 16, right: 16),
+                    itemCount: widget.answers.length,
+                    itemBuilder: (BuildContext context, int index) {
+                      final StudentAnswer answer = widget.answers[index];
+                      return CourseCard(
+                        title: answer.studentName,
+                        subtitle: answer.sentAt,
+                        trailing: answer.statusLabel(),
+                        onTap: () {
+                          _openAnswer(answer);
+                        },
+                      );
+                    },
+                  ),
           ),
 
           const Padding(
