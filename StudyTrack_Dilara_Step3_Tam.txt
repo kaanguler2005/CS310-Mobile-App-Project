@@ -1,0 +1,2613 @@
+diff --git a/.gitignore b/.gitignore
+index 39b8814..1a73817 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -116,4 +116,7 @@ app.*.symbols
+ !**/ios/**/default.pbxuser
+ !**/ios/**/default.perspectivev3
+ !/packages/flutter_tools/test/data/dart_dependencies_test/**/.packages
+-!/dev/ci/**/Gemfile.lock
+\ No newline at end of file
++!/dev/ci/**/Gemfile.lock
++
++# Local Firebase emulator exports
++/.firebase-emulator-data/
+diff --git a/README.md b/README.md
+index 6872132..12ce321 100644
+--- a/README.md
++++ b/README.md
+@@ -29,6 +29,79 @@ flutter pub get
+ flutter run
+ ```
+ 
+-Test accounts (placeholder data, real login comes in Step 3):
+-- Student: student@example.com / StudyTrack123
+-- Instructor: instructor@example.com / StudyTrack123
++## Step 3 Firebase setup
++
++1. Enable **Email/Password** authentication and create the default Cloud Firestore
++   database in the shared Firebase project.
++2. Run `flutterfire configure` from the repository root and select the target
++   platforms. This generates `lib/firebase_options.dart` in place of the starter
++   file and adds the platform configuration for the selected apps.
++3. Deploy the repository rules using
++   `firebase deploy --only firestore:rules --project <project-id>`.
++   If the team has deployed additional rules, merge them before deployment.
++4. Add the test instructor in Firebase Authentication. In Firestore create
++   `users/{uid}` using the Auth UID as the document ID and set the string field
++   `role` to `instructor`. The string fields `displayName` and `photoUrl` are
++   optional. Provision test students in Firebase Authentication, with role
++   `student` or no role document. Put grading account credentials in the
++   submission PDF.
++5. Run `flutter pub get` and `flutter run`. A fresh instructor sees an empty
++   course list. Create a course, open it and save a question. Reopen the app
++   and confirm both records are still available.
++
++### Firestore paths
++
++| Path | Data |
++| --- | --- |
++| `users/{uid}` | User role, display name and photo URL. Email comes from Firebase Auth. |
++| `courses/{joinCode}` | Instructor UID in `ownerId`, title, description and student/question counts. The case-sensitive join code is the document ID. |
++| `courses/{joinCode}/members/{uid}` | Student UID as document ID and the roster display name. |
++| `courses/{joinCode}/questions/{id}` | Topic, prompt, question number, audience flag and selected student UIDs. |
++
++The instructor course and question lists update from Firestore snapshots.
++Course creation and question creation persist to Firestore. A question and
++its count update are written in one transaction. To verify selected recipients
++before student enrollment is integrated, seed a member document in Firebase
++Console and set the course's `studentCount` accordingly.
++
++The team's Sign Up screen and student course/answer flows retain their Step 2
++implementation. The instructor Answers route opens an empty list for a
++Firestore question until the answers repository is connected. Firebase handles
++forgot-password email links. In Settings, a signed-in user can open the
++Change Password screen.
++
++### Local Firebase demo on Android
++
++The Android Studio emulator runs the Flutter app. Firebase Emulator Suite runs
++Auth and Firestore locally on the Mac. This path works before the team shares
++its cloud Firebase project. Use a test-only account.
++
++1. Ensure `firebase --version` and `java -version` work. Install the JDK version
++   required by your Firebase CLI's Firestore emulator if it reports a mismatch.
++2. From the project root, start the local Firebase emulators in Terminal 1.
++
++   ```sh
++   firebase emulators:start --only auth,firestore --project demo-studytrack
++   ```
++
++3. Open `http://localhost:4000`. In Authentication, add a test email/password
++   user and copy its UID. In Firestore, add a document to the `users`
++   collection with that UID as the document ID and `role` set to the
++   string `instructor`. Optionally add a `displayName` string.
++4. Start the Android Studio emulator. In Terminal 2, run:
++
++   ```sh
++   flutter pub get
++   flutter run --dart-define=USE_FIREBASE_EMULATORS=true
++   ```
++
++5. Sign in with the local test account, create a course and add a question.
++   In the Emulator Suite UI, open the `courses` collection and the course's
++   `questions` subcollection to verify the stored records. Records remain
++   available after restarting the Flutter app while the backend is running.
++   To retain records across Firebase emulator restarts, add
++   `--import=.firebase-emulator-data --export-on-exit=.firebase-emulator-data`
++   on subsequent runs after first creating the export with `--export-on-exit`.
++
++The live Firebase setup uses the shared project and runs with plain
++`flutter run`. A local Emulator Suite capture should be labeled as such.
+diff --git a/android/app/src/debug/AndroidManifest.xml b/android/app/src/debug/AndroidManifest.xml
+index 399f698..d30de11 100644
+--- a/android/app/src/debug/AndroidManifest.xml
++++ b/android/app/src/debug/AndroidManifest.xml
+@@ -4,4 +4,5 @@
+          to allow setting breakpoints, to provide hot reload, etc.
+     -->
+     <uses-permission android:name="android.permission.INTERNET"/>
++    <application android:usesCleartextTraffic="true" />
+ </manifest>
+diff --git a/android/app/src/main/AndroidManifest.xml b/android/app/src/main/AndroidManifest.xml
+index 2878b43..0638f19 100644
+--- a/android/app/src/main/AndroidManifest.xml
++++ b/android/app/src/main/AndroidManifest.xml
+@@ -1,4 +1,5 @@
+ <manifest xmlns:android="http://schemas.android.com/apk/res/android">
++    <uses-permission android:name="android.permission.INTERNET" />
+     <application
+         android:label="studytrack"
+         android:name="${applicationName}"
+diff --git a/firebase.json b/firebase.json
+new file mode 100644
+index 0000000..d7be588
+--- /dev/null
++++ b/firebase.json
+@@ -0,0 +1,11 @@
++{
++  "firestore": {
++    "rules": "firestore.rules"
++  },
++  "emulators": {
++    "auth": { "port": 9099 },
++    "firestore": { "port": 8080 },
++    "ui": { "enabled": true, "port": 4000 },
++    "singleProjectMode": true
++  }
++}
+diff --git a/firestore.rules b/firestore.rules
+new file mode 100644
+index 0000000..14375fd
+--- /dev/null
++++ b/firestore.rules
+@@ -0,0 +1,79 @@
++rules_version = '2';
++service cloud.firestore {
++  match /databases/{database}/documents {
++    function isSelf(uid) {
++      return request.auth != null && request.auth.uid == uid;
++    }
++
++    function isInstructor() {
++      return request.auth != null &&
++        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role
++          == 'instructor';
++    }
++
++    function ownsCourse(courseId) {
++      return isInstructor() &&
++        get(/databases/$(database)/documents/courses/$(courseId)).data.ownerId
++          == request.auth.uid;
++    }
++
++    function validProfileFields(data) {
++      return (!('displayName' in data) || data.displayName is string) &&
++        (!('photoUrl' in data) || data.photoUrl is string);
++    }
++
++    match /users/{uid} {
++      allow get: if isSelf(uid);
++      allow create: if isSelf(uid) &&
++        request.resource.data.keys().hasOnly(['displayName', 'photoUrl', 'role']) &&
++        (!('role' in request.resource.data) ||
++          request.resource.data.role == 'student') &&
++        validProfileFields(request.resource.data);
++      allow update: if isSelf(uid) &&
++        request.resource.data.diff(resource.data).affectedKeys()
++          .hasOnly(['displayName', 'photoUrl']) &&
++        validProfileFields(request.resource.data);
++    }
++
++    match /courses/{courseId} {
++      allow get, list: if isInstructor() && resource.data.ownerId == request.auth.uid;
++      allow create: if isInstructor() &&
++        request.resource.data.keys().hasOnly([
++          'ownerId', 'title', 'description', 'studentCount', 'questionCount'
++        ]) &&
++        request.resource.data.ownerId == request.auth.uid &&
++        request.resource.data.title is string && request.resource.data.title.size() > 0 &&
++        request.resource.data.description is string &&
++        request.resource.data.studentCount == 0 &&
++        request.resource.data.questionCount == 0;
++      allow update: if isInstructor() && resource.data.ownerId == request.auth.uid &&
++        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['questionCount']) &&
++        request.resource.data.questionCount is int &&
++        request.resource.data.questionCount == resource.data.questionCount + 1;
++
++      match /members/{uid} {
++        allow read: if ownsCourse(courseId);
++      }
++
++      match /questions/{questionId} {
++        allow read: if ownsCourse(courseId);
++        allow create: if ownsCourse(courseId) &&
++          request.resource.data.keys().hasOnly([
++            'topic', 'prompt', 'number', 'allStudents', 'recipientIds'
++          ]) &&
++          request.resource.data.topic is string &&
++          request.resource.data.prompt is string && request.resource.data.prompt.size() > 0 &&
++          request.resource.data.number is int &&
++          request.resource.data.number ==
++            getAfter(/databases/$(database)/documents/courses/$(courseId)).data.questionCount &&
++          getAfter(/databases/$(database)/documents/courses/$(courseId)).data.questionCount ==
++            get(/databases/$(database)/documents/courses/$(courseId)).data.questionCount + 1 &&
++          request.resource.data.allStudents is bool &&
++          request.resource.data.recipientIds is list &&
++          (request.resource.data.allStudents
++            ? request.resource.data.recipientIds.size() == 0
++            : request.resource.data.recipientIds.size() > 0);
++      }
++    }
++  }
++}
+diff --git a/lib/app/app.dart b/lib/app/app.dart
+index 1eaddf8..9cc8bc4 100644
+--- a/lib/app/app.dart
++++ b/lib/app/app.dart
+@@ -1,8 +1,11 @@
+ import 'package:flutter/material.dart';
++import 'package:provider/provider.dart';
+ 
+ import '../data/models/instructor_course.dart';
+-import '../data/question_store.dart';
+ import '../data/models/study_profile.dart';
++import '../data/question_store.dart';
++import '../data/repositories/instructor_repository.dart';
++import '../data/services/firebase_session_service.dart';
+ import '../features/auth/viewmodels/login_view_model.dart';
+ import '../features/auth/views/forgot_password_view.dart';
+ import '../features/auth/views/login_view.dart';
+@@ -18,87 +21,113 @@ import '../features/questions/student_course_screen.dart';
+ import '../features/settings/settings_screen.dart';
+ import '../features/student/views/sign_up_page.dart';
+ import '../features/student/views/student_home_page.dart';
++import '../shared/widgets/data_load_error.dart';
+ import 'app_nav.dart';
+ import 'theme/styles.dart';
+ 
+-class StudyTrackApp extends StatefulWidget {
+-  const StudyTrackApp({super.key});
++class StudyTrackApp extends StatelessWidget {
++  const StudyTrackApp({
++    super.key,
++    required this.sessionService,
++    required this.repositoryFor,
++  });
++
++  final FirebaseSessionService sessionService;
++  final InstructorRepository Function(String uid) repositoryFor;
+ 
+   @override
+-  State<StudyTrackApp> createState() => _StudyTrackAppState();
++  Widget build(BuildContext context) {
++    return ChangeNotifierProvider(
++      create: (_) => LoginViewModel(sessionService),
++      child: Consumer<LoginViewModel>(
++        builder: (context, auth, child) {
++          final profile = auth.activeProfile;
++          if (auth.loading || auth.sessionError != null) {
++            return MaterialApp(
++              debugShowCheckedModeBanner: false,
++              theme: buildStudyTrackTheme(),
++              home: Scaffold(
++                body: Center(
++                  child: auth.loading
++                      ? const CircularProgressIndicator()
++                      : DataLoadError(
++                          message: auth.sessionError!,
++                          onRetry: auth.retry,
++                        ),
++                ),
++              ),
++            );
++          }
++          if (profile?.role != StudyRole.instructor) {
++            return _StudyTrackRoutes(key: ValueKey(profile?.uid), auth: auth);
++          }
++          return ChangeNotifierProvider(
++            key: ValueKey(profile!.uid),
++            create: (_) => InstructorViewModel(repositoryFor(profile.uid)),
++            child: _StudyTrackRoutes(auth: auth, instructor: true),
++          );
++        },
++      ),
++    );
++  }
+ }
+ 
+-class _StudyTrackAppState extends State<StudyTrackApp> {
+-  static const _instructorHome = '/instructor';
+-  static const _studentHome = '/student';
++class _StudyTrackRoutes extends StatefulWidget {
++  const _StudyTrackRoutes({
++    super.key,
++    required this.auth,
++    this.instructor = false,
++  });
++
++  final LoginViewModel auth;
++  final bool instructor;
++
++  @override
++  State<_StudyTrackRoutes> createState() => _StudyTrackRoutesState();
++}
+ 
++class _StudyTrackRoutesState extends State<_StudyTrackRoutes> {
+   final _navigator = GlobalKey<NavigatorState>();
+-  final _auth = LoginViewModel();
+-  final _instructor = InstructorViewModel();
+-  int _loginGeneration = 0;
++  final _messenger = GlobalKey<ScaffoldMessengerState>();
++  LoginViewModel get _auth => widget.auth;
++  InstructorViewModel get _instructor => context.read<InstructorViewModel>();
+ 
+   @override
+   void initState() {
+     super.initState();
++    if (_auth.activeProfile == null) return;
+     AppNav.goHome = _returnHome;
+     AppNav.openProfile = _openProfile;
+-    AppNav.openStudentCourse = _openStudentCourse;
++    if (!widget.instructor) AppNav.openStudentCourse = _openStudentCourse;
+   }
+ 
+   @override
+   void dispose() {
+-    _auth.dispose();
+-    _instructor.dispose();
++    if (AppNav.goHome == _returnHome) AppNav.goHome = null;
++    if (AppNav.openProfile == _openProfile) AppNav.openProfile = null;
++    if (AppNav.openStudentCourse == _openStudentCourse) {
++      AppNav.openStudentCourse = null;
++    }
+     super.dispose();
+   }
+ 
+-  void _open(Widget screen, {String? routeName}) {
++  void _open(Widget screen) {
+     _navigator.currentState!.push<void>(
+-      MaterialPageRoute(
+-        settings: RouteSettings(name: routeName),
+-        builder: (_) => screen,
+-      ),
++      MaterialPageRoute(builder: (_) => screen),
+     );
+   }
+ 
+-  void _returnHome() {
+-    _navigator.currentState!.popUntil(
+-      (route) =>
+-          route.settings.name == _instructorHome ||
+-          route.settings.name == _studentHome ||
+-          route.isFirst,
+-    );
+-  }
++  void _returnHome() =>
++      _navigator.currentState!.popUntil((route) => route.isFirst);
+ 
+-  void _returnToLogin() {
+-    _auth.signOut();
+-    setState(() => _loginGeneration++);
+-    _navigator.currentState!.popUntil((route) => route.isFirst);
+-  }
+-
+-  void _openHome(BuildContext context) {
+-    final profile = _auth.activeProfile;
+-    if (profile?.role != StudyRole.instructor) {
+-      _open(
+-        const PopScope(canPop: false, child: StudentHomePage()),
+-        routeName: _studentHome,
++  Future<void> _signOut() async {
++    try {
++      await _auth.signOut();
++    } catch (_) {
++      _messenger.currentState?.showSnackBar(
++        const SnackBar(content: Text('Could not log out. Try again.')),
+       );
+-      return;
+     }
+-    _open(
+-      PopScope(
+-        canPop: false,
+-        child: InstructorHomeView(
+-          auth: _auth,
+-          viewModel: _instructor,
+-          onHome: _returnHome,
+-          onProfile: _openProfile,
+-          onNewCourse: _openNewCourse,
+-          onOpenCourse: _openCourse,
+-        ),
+-      ),
+-      routeName: _instructorHome,
+-    );
+   }
+ 
+   void _openProfile() {
+@@ -106,7 +135,7 @@ class _StudyTrackAppState extends State<StudyTrackApp> {
+       ProfileView(
+         viewModel: _auth,
+         onHome: _returnHome,
+-        onLogOut: _returnToLogin,
++        onLogOut: _signOut,
+         onSettings: _openSettings,
+       ),
+     );
+@@ -117,20 +146,16 @@ class _StudyTrackAppState extends State<StudyTrackApp> {
+       SettingsScreen(
+         onChangePassword: () => _open(
+           NewPasswordView(
+-            onSave: (password) => _auth.resetDemoPassword(
+-              _auth.activeProfile!.email,
+-              password,
+-            ),
+-            onComplete: () => _navigator.currentState!.pop(),
++            onSave: _auth.changePassword,
++            onComplete: () => _navigator.currentState?.pop(),
+           ),
+         ),
+-        onDeleteAccount: _returnToLogin,
+       ),
+     );
+   }
+ 
+-  Future<void> _openStudentCourse(String courseCode, String courseName) {
+-    return _navigator.currentState!.push<void>(
++  Future<void> _openStudentCourse(String courseCode, String courseName) async {
++    await _navigator.currentState?.push<void>(
+       MaterialPageRoute(
+         builder: (_) => StudentCourseScreen(
+           courseTitle: '$courseCode $courseName',
+@@ -142,19 +167,6 @@ class _StudyTrackAppState extends State<StudyTrackApp> {
+     );
+   }
+ 
+-  void _openAnswers(String joinCode, InstructorQuestion question) {
+-    final course = _instructor.courseFor(joinCode);
+-    final number = course.questions.indexOf(question) + 1;
+-    _open(
+-      InstructorAnswersScreen(
+-        questionCode: 'Q$number',
+-        questionTitle: question.title,
+-        questionText: question.prompt,
+-        answers: QuestionStore.answersFor(joinCode, question.title),
+-      ),
+-    );
+-  }
+-
+   void _openNewCourse() {
+     _open(
+       NewCourseView(
+@@ -180,19 +192,12 @@ class _StudyTrackAppState extends State<StudyTrackApp> {
+             onProfile: _openProfile,
+           ),
+         ),
+-        onAnswers: (question) => _openAnswers(course.joinCode, question),
+-      ),
+-    );
+-  }
+-
+-  void _openForgotPassword() {
+-    _open(
+-      ForgotPasswordView(
+-        viewModel: _auth,
+-        onDemoLinkOpened: (email) => _open(
+-          NewPasswordView(
+-            onSave: (password) => _auth.resetDemoPassword(email, password),
+-            onComplete: _returnToLogin,
++        onAnswers: (question) => _open(
++          InstructorAnswersScreen(
++            questionCode: 'Q${question.number}',
++            questionTitle: question.prompt,
++            questionText: question.prompt,
++            answers: const [],
+           ),
+         ),
+       ),
+@@ -201,20 +206,32 @@ class _StudyTrackAppState extends State<StudyTrackApp> {
+ 
+   @override
+   Widget build(BuildContext context) {
++    final Widget home;
++    if (widget.instructor) {
++      home = InstructorHomeView(
++        auth: _auth,
++        onHome: _returnHome,
++        onProfile: _openProfile,
++        onNewCourse: _openNewCourse,
++        onOpenCourse: _openCourse,
++      );
++    } else if (_auth.activeProfile != null) {
++      home = const StudentHomePage();
++    } else {
++      home = LoginView(
++        viewModel: _auth,
++        onForgotPassword: () => _open(ForgotPasswordView(viewModel: _auth)),
++        onSignUp: () => _open(const SignUpPage()),
++      );
++    }
++
+     return MaterialApp(
+       navigatorKey: _navigator,
++      scaffoldMessengerKey: _messenger,
+       title: 'StudyTrack',
+       debugShowCheckedModeBanner: false,
+       theme: buildStudyTrackTheme(),
+-      home: Builder(
+-        builder: (context) => LoginView(
+-          key: ValueKey(_loginGeneration),
+-          viewModel: _auth,
+-          onSignedIn: () => _openHome(context),
+-          onForgotPassword: _openForgotPassword,
+-          onSignUp: () => _open(const SignUpPage()),
+-        ),
+-      ),
++      home: home,
+     );
+   }
+ }
+diff --git a/lib/data/models/course_member.dart b/lib/data/models/course_member.dart
+new file mode 100644
+index 0000000..df6c9b3
+--- /dev/null
++++ b/lib/data/models/course_member.dart
+@@ -0,0 +1,17 @@
++import 'document_fields.dart';
++
++class CourseMember {
++  const CourseMember({required this.uid, required this.displayName});
++
++  final String uid;
++  final String displayName;
++
++  factory CourseMember.fromMap(String uid, Map<String, Object?> map) {
++    return CourseMember(
++      uid: uid,
++      displayName: textField(map['displayName'], fallback: 'Student'),
++    );
++  }
++
++  Map<String, Object?> toMap() => {'displayName': displayName};
++}
+diff --git a/lib/data/models/document_fields.dart b/lib/data/models/document_fields.dart
+new file mode 100644
+index 0000000..b0b5240
+--- /dev/null
++++ b/lib/data/models/document_fields.dart
+@@ -0,0 +1,8 @@
++String textField(Object? value, {String fallback = ''}) {
++  return value is String && value.trim().isNotEmpty ? value.trim() : fallback;
++}
++
++int countField(Object? value) => value is int && value >= 0 ? value : 0;
++
++String storedTextField(Object? value, {String fallback = ''}) =>
++    value is String ? value : fallback;
+diff --git a/lib/data/models/flashcard.dart b/lib/data/models/flashcard.dart
+new file mode 100644
+index 0000000..b33b451
+--- /dev/null
++++ b/lib/data/models/flashcard.dart
+@@ -0,0 +1,15 @@
++import 'document_fields.dart';
++
++class Flashcard {
++  Flashcard(this.question, this.answer);
++
++  String question;
++  String answer;
++
++  factory Flashcard.fromJson(Map<String, Object?> json) => Flashcard(
++    storedTextField(json['question']),
++    storedTextField(json['answer']),
++  );
++
++  Map<String, Object?> toJson() => {'question': question, 'answer': answer};
++}
+diff --git a/lib/data/models/instructor_course.dart b/lib/data/models/instructor_course.dart
+index 3e285dd..3525203 100644
+--- a/lib/data/models/instructor_course.dart
++++ b/lib/data/models/instructor_course.dart
+@@ -1,48 +1,41 @@
+-class InstructorQuestion {
+-  InstructorQuestion({
+-    required this.title,
+-    required this.topic,
+-    required this.prompt,
+-    Set<int>? recipients,
+-  }) : recipients = recipients == null ? null : Set.unmodifiable(recipients);
+-
+-  final String title;
+-  final String topic;
+-  final String prompt;
+-  final Set<int>? recipients;
+-
+-  String get audienceLabel {
+-    final count = recipients?.length;
+-    return switch (count) {
+-      null => 'all students',
+-      1 => '1 student',
+-      _ => '$count students',
+-    };
+-  }
+-}
++import 'document_fields.dart';
+ 
+ class InstructorCourse {
+-  InstructorCourse({
++  const InstructorCourse({
++    required this.joinCode,
++    required this.ownerId,
+     required this.title,
+     required this.description,
+-    required this.joinCode,
+     required this.studentCount,
+-    Iterable<InstructorQuestion> questions = const [],
+-  }) : questions = List.unmodifiable(questions);
++    required this.questionCount,
++  });
+ 
++  final String joinCode;
++  final String ownerId;
+   final String title;
+   final String description;
+-  final String joinCode;
+   final int studentCount;
+-  final List<InstructorQuestion> questions;
++  final int questionCount;
+ 
+-  InstructorCourse withQuestion(InstructorQuestion question) {
++  factory InstructorCourse.fromMap(
++    String documentId,
++    Map<String, Object?> map,
++  ) {
+     return InstructorCourse(
+-      title: title,
+-      description: description,
+-      joinCode: joinCode,
+-      studentCount: studentCount,
+-      questions: [...questions, question],
++      joinCode: documentId,
++      ownerId: textField(map['ownerId']),
++      title: textField(map['title'], fallback: 'Untitled course'),
++      description: textField(map['description']),
++      studentCount: countField(map['studentCount']),
++      questionCount: countField(map['questionCount']),
+     );
+   }
++
++  Map<String, Object?> toMap() => {
++    'ownerId': ownerId,
++    'title': title,
++    'description': description,
++    'studentCount': studentCount,
++    'questionCount': questionCount,
++  };
+ }
+diff --git a/lib/data/models/instructor_question.dart b/lib/data/models/instructor_question.dart
+new file mode 100644
+index 0000000..18457b2
+--- /dev/null
++++ b/lib/data/models/instructor_question.dart
+@@ -0,0 +1,52 @@
++import 'document_fields.dart';
++
++class InstructorQuestion {
++  InstructorQuestion({
++    required this.id,
++    required this.topic,
++    required this.prompt,
++    required this.number,
++    required this.allStudents,
++    Iterable<String> recipientIds = const [],
++  }) : recipientIds = Set.unmodifiable(
++         allStudents ? const <String>[] : recipientIds,
++       );
++
++  final String id;
++  final String topic;
++  final String prompt;
++  final int number;
++  final bool allStudents;
++  final Set<String> recipientIds;
++
++  factory InstructorQuestion.fromMap(
++    String documentId,
++    Map<String, Object?> map,
++  ) {
++    final recipients = map['recipientIds'];
++    return InstructorQuestion(
++      id: documentId,
++      topic: textField(map['topic']),
++      prompt: textField(map['prompt'], fallback: 'Untitled question'),
++      number: countField(map['number']),
++      allStudents: map['allStudents'] == true,
++      recipientIds: recipients is List
++          ? recipients.whereType<String>().where((id) => id.trim().isNotEmpty)
++          : const [],
++    );
++  }
++
++  Map<String, Object?> toMap() => {
++    'topic': topic,
++    'prompt': prompt,
++    'number': number,
++    'allStudents': allStudents,
++    'recipientIds': recipientIds.toList()..sort(),
++  };
++
++  String get audienceLabel => switch ((allStudents, recipientIds.length)) {
++    (true, _) => 'all students',
++    (false, 1) => '1 student',
++    (false, final count) => '$count students',
++  };
++}
+diff --git a/lib/data/models/study_profile.dart b/lib/data/models/study_profile.dart
+index b80be41..69e5d46 100644
+--- a/lib/data/models/study_profile.dart
++++ b/lib/data/models/study_profile.dart
+@@ -1,3 +1,5 @@
++import 'document_fields.dart';
++
+ enum StudyRole {
+   student('Student'),
+   instructor('Instructor');
+@@ -8,14 +10,35 @@ enum StudyRole {
+ 
+ class StudyProfile {
+   const StudyProfile({
++    required this.uid,
+     required this.displayName,
+     required this.email,
+     required this.role,
+     this.photoUrl = '',
+   });
+ 
++  final String uid;
+   final String displayName;
+   final String email;
+   final StudyRole role;
+   final String photoUrl;
++
++  factory StudyProfile.fromMap(String uid, Map<String, Object?> map) {
++    return StudyProfile(
++      uid: uid,
++      displayName: textField(map['displayName'], fallback: 'StudyTrack user'),
++      email: textField(map['email']),
++      role: map['role'] == 'instructor'
++          ? StudyRole.instructor
++          : StudyRole.student,
++      photoUrl: textField(map['photoUrl']),
++    );
++  }
++
++  Map<String, Object?> toMap() => {
++    'displayName': displayName,
++    'email': email,
++    'role': role.name,
++    'photoUrl': photoUrl,
++  };
+ }
+diff --git a/lib/data/repositories/instructor_repository.dart b/lib/data/repositories/instructor_repository.dart
+new file mode 100644
+index 0000000..f155862
+--- /dev/null
++++ b/lib/data/repositories/instructor_repository.dart
+@@ -0,0 +1,27 @@
++import '../models/course_member.dart';
++import '../models/instructor_course.dart';
++import '../models/instructor_question.dart';
++
++abstract interface class InstructorRepository {
++  Stream<List<InstructorCourse>> watchCourses();
++  Stream<List<InstructorQuestion>> watchQuestions(String courseId);
++  Stream<List<CourseMember>> watchMembers(String courseId);
++
++  Future<InstructorCourse> createCourse({
++    required String title,
++    required String description,
++  });
++
++  Future<void> createQuestion(
++    String courseId, {
++    required String topic,
++    required String prompt,
++    required Set<String>? recipientIds,
++  });
++}
++
++class CourseDataException implements Exception {
++  const CourseDataException(this.message);
++
++  final String message;
++}
+diff --git a/lib/data/services/firebase_session_service.dart b/lib/data/services/firebase_session_service.dart
+new file mode 100644
+index 0000000..fbb6e82
+--- /dev/null
++++ b/lib/data/services/firebase_session_service.dart
+@@ -0,0 +1,51 @@
++import 'package:cloud_firestore/cloud_firestore.dart';
++import 'package:firebase_auth/firebase_auth.dart';
++
++import '../models/study_profile.dart';
++
++class FirebaseSessionService {
++  FirebaseSessionService(this._auth, this._database);
++
++  final FirebaseAuth _auth;
++  final FirebaseFirestore _database;
++
++  Stream<User?> get sessionChanges => _auth.authStateChanges();
++
++  Stream<StudyProfile> watchProfile(User user) {
++    return _database.collection('users').doc(user.uid).snapshots().map((
++      snapshot,
++    ) {
++      final profile = snapshot.data() ?? const <String, dynamic>{};
++      return StudyProfile.fromMap(user.uid, {
++        'displayName': profile['displayName'] ?? user.displayName,
++        'email': user.email,
++        'role': profile['role'],
++        'photoUrl': profile['photoUrl'] ?? user.photoURL,
++      });
++    });
++  }
++
++  Future<void> signIn(String email, String password) async {
++    await _auth.signInWithEmailAndPassword(email: email, password: password);
++  }
++
++  Future<void> sendPasswordReset(String email) {
++    return _auth.sendPasswordResetEmail(email: email);
++  }
++
++  Future<void> changePassword(String password) {
++    return _auth.currentUser!.updatePassword(password);
++  }
++
++  Future<void> updateProfile(String uid, String name, String photoUrl) async {
++    if (_auth.currentUser?.uid != uid) {
++      throw StateError('Sign in to edit your profile.');
++    }
++    await _database.collection('users').doc(uid).set({
++      'displayName': name.trim(),
++      'photoUrl': photoUrl.trim(),
++    }, SetOptions(merge: true));
++  }
++
++  Future<void> signOut() => _auth.signOut();
++}
+diff --git a/lib/data/services/firestore_instructor_repository.dart b/lib/data/services/firestore_instructor_repository.dart
+new file mode 100644
+index 0000000..9b0cc23
+--- /dev/null
++++ b/lib/data/services/firestore_instructor_repository.dart
+@@ -0,0 +1,149 @@
++import 'package:cloud_firestore/cloud_firestore.dart';
++
++import '../models/course_member.dart';
++import '../models/instructor_course.dart';
++import '../models/instructor_question.dart';
++import '../repositories/instructor_repository.dart';
++
++class FirestoreInstructorRepository implements InstructorRepository {
++  FirestoreInstructorRepository(FirebaseFirestore database, this.ownerId)
++    : _courses = database
++          .collection('courses')
++          .withConverter<InstructorCourse>(
++            fromFirestore: (snapshot, _) => InstructorCourse.fromMap(
++              snapshot.id,
++              snapshot.data() ?? const {},
++            ),
++            toFirestore: (course, _) => course.toMap(),
++          ),
++      _database = database;
++
++  final FirebaseFirestore _database;
++  final String ownerId;
++  final CollectionReference<InstructorCourse> _courses;
++
++  CollectionReference<InstructorQuestion> _questions(String courseId) {
++    return _courses
++        .doc(courseId)
++        .collection('questions')
++        .withConverter<InstructorQuestion>(
++          fromFirestore: (snapshot, _) => InstructorQuestion.fromMap(
++            snapshot.id,
++            snapshot.data() ?? const {},
++          ),
++          toFirestore: (question, _) => question.toMap(),
++        );
++  }
++
++  CollectionReference<Map<String, dynamic>> _members(String courseId) {
++    return _courses.doc(courseId).collection('members');
++  }
++
++  @override
++  Stream<List<InstructorCourse>> watchCourses() {
++    return _courses
++        .where('ownerId', isEqualTo: ownerId)
++        .snapshots()
++        .map(
++          (snapshot) => snapshot.docs.map((doc) => doc.data()).toList()
++            ..sort(
++              (a, b) => a.title.toLowerCase().compareTo(b.title.toLowerCase()),
++            ),
++        );
++  }
++
++  @override
++  Stream<List<InstructorQuestion>> watchQuestions(String courseId) {
++    return _questions(courseId).snapshots().map(
++      (snapshot) =>
++          snapshot.docs.map((doc) => doc.data()).toList()..sort((a, b) {
++            final order = a.number.compareTo(b.number);
++            return order == 0 ? a.id.compareTo(b.id) : order;
++          }),
++    );
++  }
++
++  @override
++  Stream<List<CourseMember>> watchMembers(String courseId) {
++    return _members(courseId).snapshots().map(
++      (snapshot) =>
++          snapshot.docs
++              .map((doc) => CourseMember.fromMap(doc.id, doc.data()))
++              .toList()
++            ..sort((a, b) => a.displayName.compareTo(b.displayName)),
++    );
++  }
++
++  @override
++  Future<InstructorCourse> createCourse({
++    required String title,
++    required String description,
++  }) async {
++    if (title.trim().isEmpty) {
++      throw const CourseDataException('Enter a course title.');
++    }
++    final document = _courses.doc();
++    final course = InstructorCourse(
++      joinCode: document.id,
++      ownerId: ownerId,
++      title: title.trim(),
++      description: description.trim(),
++      studentCount: 0,
++      questionCount: 0,
++    );
++    // A transaction requires acknowledgement from Firestore before the UI
++    // displays a join code. A failed write can be retried using the form.
++    await _database.runTransaction((transaction) async {
++      transaction.set(document, course);
++    });
++    return course;
++  }
++
++  @override
++  Future<void> createQuestion(
++    String courseId, {
++    required String topic,
++    required String prompt,
++    required Set<String>? recipientIds,
++  }) async {
++    if (prompt.trim().isEmpty) {
++      throw const CourseDataException('Enter a question.');
++    }
++    final recipients = recipientIds == null
++        ? null
++        : Set<String>.of(recipientIds);
++    if (recipients != null && recipients.isEmpty) {
++      throw const CourseDataException('Select at least one student.');
++    }
++    final courseReference = _courses.doc(courseId);
++    final questionReference = _questions(courseId).doc();
++
++    await _database.runTransaction((transaction) async {
++      final course = (await transaction.get(courseReference)).data();
++      if (course == null || course.ownerId != ownerId) {
++        throw const CourseDataException('This course is unavailable.');
++      }
++      for (final uid in recipients ?? const <String>{}) {
++        final member = await transaction.get(_members(courseId).doc(uid));
++        if (!member.exists) {
++          throw const CourseDataException(
++            'A selected student is no longer in the course. Check the selection.',
++          );
++        }
++      }
++      final number = course.questionCount + 1;
++      transaction.set(
++        questionReference,
++        InstructorQuestion(
++          id: questionReference.id,
++          topic: topic.trim(),
++          prompt: prompt.trim(),
++          number: number,
++          allStudents: recipients == null,
++          recipientIds: recipients ?? const [],
++        ),
++      );
++      transaction.update(courseReference, {'questionCount': number});
++    });
++  }
++}
+diff --git a/lib/features/auth/viewmodels/login_view_model.dart b/lib/features/auth/viewmodels/login_view_model.dart
+index 4bff53f..4d4f563 100644
+--- a/lib/features/auth/viewmodels/login_view_model.dart
++++ b/lib/features/auth/viewmodels/login_view_model.dart
+@@ -1,38 +1,74 @@
++import 'dart:async';
++
++import 'package:firebase_auth/firebase_auth.dart';
+ import 'package:flutter/foundation.dart';
+ 
+ import '../../../data/models/study_profile.dart';
++import '../../../data/services/firebase_session_service.dart';
+ 
+ class LoginViewModel extends ChangeNotifier {
+-  static const _demoPhoto =
+-      'https://placehold.co/192x192/E6E7FA/5242D4/png?text=Photo';
+-
+-  final _accounts = <String, StudyProfile>{
+-    'student@example.com': const StudyProfile(
+-      displayName: 'Student 1',
+-      email: 'student@example.com',
+-      role: StudyRole.student,
+-      photoUrl: _demoPhoto,
+-    ),
+-    'instructor@example.com': const StudyProfile(
+-      displayName: 'Instructor 1',
+-      email: 'instructor@example.com',
+-      role: StudyRole.instructor,
+-      photoUrl: _demoPhoto,
+-    ),
+-  };
+-
+-  final _passwords = {
+-    'student@example.com': 'StudyTrack123',
+-    'instructor@example.com': 'StudyTrack123',
+-  };
+-
+-  String? _signedInEmail;
++  LoginViewModel(this._service) {
++    _listenToSession();
++  }
++
++  final FirebaseSessionService _service;
++  StreamSubscription<User?>? _sessionSubscription;
++  StreamSubscription<StudyProfile>? _profileSubscription;
++  StudyProfile? _profile;
++  String? _profileUid;
+   String? _passwordError;
++  bool _loading = true;
++  bool _signingIn = false;
++  bool _disposed = false;
++  String? _sessionError;
+ 
++  StudyProfile? get activeProfile => _profile;
+   String? get passwordError => _passwordError;
+-  StudyProfile? get activeProfile => _accounts[_signedInEmail];
++  String? get sessionError => _sessionError;
++  bool get loading => _loading;
++  bool get signingIn => _signingIn;
++
++  void _listenToSession() {
++    _sessionSubscription = _service.sessionChanges.listen(
++      _onUserChanged,
++      onError: (Object error) => _onSessionError(),
++    );
++  }
+ 
+-  String normalizeEmail(String email) => email.trim().toLowerCase();
++  void retry() {
++    _sessionSubscription?.cancel();
++    _profileSubscription?.cancel();
++    _profileUid = null;
++    _profile = null;
++    _sessionError = null;
++    _loading = true;
++    _listenToSession();
++    _notify();
++  }
++
++  void _onUserChanged(User? user) {
++    if (user != null && _profileUid == user.uid) return;
++    _profileSubscription?.cancel();
++    _profileUid = user?.uid;
++    _profile = null;
++    _sessionError = null;
++    _loading = user != null;
++    if (user != null) {
++      _profileSubscription = _service.watchProfile(user).listen((profile) {
++        _profile = profile;
++        _sessionError = null;
++        _loading = false;
++        _notify();
++      }, onError: (Object error) => _onSessionError());
++    }
++    _notify();
++  }
++
++  void _onSessionError() {
++    _sessionError = 'Your account could not be loaded.';
++    _loading = false;
++    _notify();
++  }
+ 
+   String? validateEmail(String? value) {
+     final email = (value ?? '').trim();
+@@ -47,46 +83,64 @@ class LoginViewModel extends ChangeNotifier {
+     return value == null || value.isEmpty ? 'Enter your password.' : null;
+   }
+ 
+-  bool signIn(String email, String password) {
+-    final normalized = normalizeEmail(email);
+-    final matched = _passwords[normalized] == password;
+-    _signedInEmail = matched ? normalized : null;
+-    _passwordError = matched ? null : 'Wrong email or password. Try again.';
+-    notifyListeners();
+-    return matched;
++  Future<void> signIn(String email, String password) async {
++    if (_signingIn) return;
++    _signingIn = true;
++    _passwordError = null;
++    _notify();
++    try {
++      await _service.signIn(email.trim(), password);
++    } on FirebaseAuthException catch (error) {
++      _passwordError = switch (error.code) {
++        'wrong-password' ||
++        'invalid-credential' ||
++        'user-not-found' => 'Wrong email or password. Try again.',
++        'user-disabled' => 'This account is disabled.',
++        'too-many-requests' => 'Too many attempts. Please try again later.',
++        _ => 'Could not log in. Check your connection and try again.',
++      };
++    } catch (_) {
++      _passwordError = 'Could not log in. Please try again.';
++    } finally {
++      _signingIn = false;
++      _notify();
++    }
+   }
+ 
+-  bool hasDemoAccount(String email) =>
+-      _accounts.containsKey(normalizeEmail(email));
+-
+-  void resetDemoPassword(String email, String password) {
+-    final normalized = normalizeEmail(email);
+-    if (!_accounts.containsKey(normalized)) return;
+-    _passwords[normalized] = password;
+-    clearPasswordError();
++  Future<void> sendPasswordReset(String email) async {
++    try {
++      await _service.sendPasswordReset(email.trim());
++    } on FirebaseAuthException catch (error) {
++      if (error.code != 'user-not-found') rethrow;
++    }
+   }
+ 
+-  void updateActiveProfile(String name, String photoUrl) {
+-    final profile = activeProfile;
+-    if (profile == null) return;
+-    _accounts[profile.email] = StudyProfile(
+-      displayName: name.trim(),
+-      email: profile.email,
+-      role: profile.role,
+-      photoUrl: photoUrl.trim(),
+-    );
+-    notifyListeners();
+-  }
++  Future<void> changePassword(String password) =>
++      _service.changePassword(password);
+ 
+-  void signOut() {
+-    _signedInEmail = null;
+-    _passwordError = null;
+-    notifyListeners();
++  Future<void> updateActiveProfile(String name, String photoUrl) async {
++    final profile = _profile;
++    if (profile == null) throw StateError('Sign in to edit your profile.');
++    await _service.updateProfile(profile.uid, name, photoUrl);
+   }
+ 
++  Future<void> signOut() => _service.signOut();
++
+   void clearPasswordError() {
+     if (_passwordError == null) return;
+     _passwordError = null;
+-    notifyListeners();
++    _notify();
++  }
++
++  void _notify() {
++    if (!_disposed) notifyListeners();
++  }
++
++  @override
++  void dispose() {
++    _disposed = true;
++    _sessionSubscription?.cancel();
++    _profileSubscription?.cancel();
++    super.dispose();
+   }
+ }
+diff --git a/lib/features/auth/views/forgot_password_view.dart b/lib/features/auth/views/forgot_password_view.dart
+index d288c87..05a9e7a 100644
+--- a/lib/features/auth/views/forgot_password_view.dart
++++ b/lib/features/auth/views/forgot_password_view.dart
+@@ -6,14 +6,9 @@ import '../../../shared/widgets/study_page.dart';
+ import '../viewmodels/login_view_model.dart';
+ 
+ class ForgotPasswordView extends StatefulWidget {
+-  const ForgotPasswordView({
+-    super.key,
+-    required this.viewModel,
+-    required this.onDemoLinkOpened,
+-  });
++  const ForgotPasswordView({super.key, required this.viewModel});
+ 
+   final LoginViewModel viewModel;
+-  final ValueChanged<String> onDemoLinkOpened;
+ 
+   @override
+   State<ForgotPasswordView> createState() => _ForgotPasswordViewState();
+@@ -22,6 +17,7 @@ class ForgotPasswordView extends StatefulWidget {
+ class _ForgotPasswordViewState extends State<ForgotPasswordView> {
+   final _form = GlobalKey<FormState>();
+   final _email = TextEditingController();
++  bool _sending = false;
+ 
+   @override
+   void dispose() {
+@@ -30,38 +26,35 @@ class _ForgotPasswordViewState extends State<ForgotPasswordView> {
+   }
+ 
+   Future<void> _sendLink() async {
+-    if (!_form.currentState!.validate()) return;
++    if (_sending || !_form.currentState!.validate()) return;
+     FocusScope.of(context).unfocus();
+-    final email = widget.viewModel.normalizeEmail(_email.text);
+-    final canOpenDemoLink = widget.viewModel.hasDemoAccount(email);
+-    final openDemo = await showDialog<bool>(
+-      context: context,
+-      builder: (dialogContext) => AlertDialog(
+-        title: const Text('Check your email'),
+-        content: Text(
+-          canOpenDemoLink
+-              ? 'Open the demo link to preview resetting your password.'
+-              : 'Email delivery is simulated in this preview. '
+-                    'Use a demo account email to open the reset link.',
+-        ),
+-        actions: [
+-          TextButton(
+-            onPressed: () => Navigator.pop(dialogContext, false),
+-            child: const Text('OK'),
++    setState(() => _sending = true);
++    try {
++      await widget.viewModel.sendPasswordReset(_email.text);
++      if (!mounted) return;
++      await showDialog<void>(
++        context: context,
++        builder: (dialogContext) => AlertDialog(
++          title: const Text('Check your email'),
++          content: const Text(
++            'If an account uses that address, Firebase will send a reset link.',
+           ),
+-          if (canOpenDemoLink)
++          actions: [
+             TextButton(
+-              onPressed: () => Navigator.pop(dialogContext, true),
+-              child: const Text('Open demo link'),
++              onPressed: () => Navigator.pop(dialogContext),
++              child: const Text('OK'),
+             ),
+-        ],
+-      ),
+-    );
+-    if (!mounted || openDemo == null) return;
+-    if (openDemo) {
+-      widget.onDemoLinkOpened(email);
+-    } else {
+-      Navigator.pop(context);
++          ],
++        ),
++      );
++      if (mounted) Navigator.pop(context);
++    } catch (_) {
++      if (!mounted) return;
++      ScaffoldMessenger.of(context).showSnackBar(
++        const SnackBar(content: Text('Could not send the link. Try again.')),
++      );
++    } finally {
++      if (mounted) setState(() => _sending = false);
+     }
+   }
+ 
+@@ -88,7 +81,7 @@ class _ForgotPasswordViewState extends State<ForgotPasswordView> {
+           ),
+           const SizedBox(height: AppSpacing.large),
+           FilledButton(
+-            onPressed: _sendLink,
++            onPressed: _sending ? null : _sendLink,
+             child: const Text('Send the link'),
+           ),
+         ],
+diff --git a/lib/features/auth/views/login_view.dart b/lib/features/auth/views/login_view.dart
+index e286625..6ed6287 100644
+--- a/lib/features/auth/views/login_view.dart
++++ b/lib/features/auth/views/login_view.dart
+@@ -7,14 +7,12 @@ import '../viewmodels/login_view_model.dart';
+ class LoginView extends StatefulWidget {
+   const LoginView({
+     super.key,
+-    this.viewModel,
+-    this.onSignedIn,
++    required this.viewModel,
+     this.onForgotPassword,
+     this.onSignUp,
+   });
+ 
+-  final LoginViewModel? viewModel;
+-  final VoidCallback? onSignedIn;
++  final LoginViewModel viewModel;
+   final VoidCallback? onForgotPassword;
+   final VoidCallback? onSignUp;
+ 
+@@ -26,28 +24,19 @@ class _LoginViewState extends State<LoginView> {
+   final _formKey = GlobalKey<FormState>();
+   final _email = TextEditingController();
+   final _password = TextEditingController();
+-  late final _localViewModel = LoginViewModel();
+-  LoginViewModel get _viewModel => widget.viewModel ?? _localViewModel;
++  LoginViewModel get _viewModel => widget.viewModel;
+ 
+   @override
+   void dispose() {
+     _email.dispose();
+     _password.dispose();
+-    if (widget.viewModel == null) _localViewModel.dispose();
+     super.dispose();
+   }
+ 
+-  void _signIn() {
+-    if (!_formKey.currentState!.validate()) return;
++  Future<void> _signIn() async {
++    if (_viewModel.signingIn || !_formKey.currentState!.validate()) return;
+     FocusScope.of(context).unfocus();
+-    if (!_viewModel.signIn(_email.text, _password.text)) return;
+-
+-    final onSignedIn = widget.onSignedIn;
+-    if (onSignedIn != null) {
+-      onSignedIn();
+-    } else {
+-      _showMessage('Demo login successful.');
+-    }
++    await _viewModel.signIn(_email.text, _password.text);
+   }
+ 
+   void _showMessage(String message) {
+@@ -153,9 +142,14 @@ class _LoginViewState extends State<LoginView> {
+                           child: const Text('Forgot password?'),
+                         ),
+                       ),
+-                      FilledButton(
+-                        onPressed: _signIn,
+-                        child: const Text('Log in'),
++                      ListenableBuilder(
++                        listenable: _viewModel,
++                        builder: (context, child) => FilledButton(
++                          onPressed: _viewModel.signingIn ? null : _signIn,
++                          child: Text(
++                            _viewModel.signingIn ? 'Logging in…' : 'Log in',
++                          ),
++                        ),
+                       ),
+                       const SizedBox(height: AppSpacing.medium),
+                       Text(
+diff --git a/lib/features/auth/views/new_password_view.dart b/lib/features/auth/views/new_password_view.dart
+index 67c9848..69dc1aa 100644
+--- a/lib/features/auth/views/new_password_view.dart
++++ b/lib/features/auth/views/new_password_view.dart
+@@ -1,4 +1,5 @@
+ import 'package:flutter/material.dart';
++import 'package:firebase_auth/firebase_auth.dart';
+ 
+ import '../../../app/theme/spacing.dart';
+ import '../../../shared/widgets/my_text_field.dart';
+@@ -11,7 +12,7 @@ class NewPasswordView extends StatefulWidget {
+     required this.onComplete,
+   });
+ 
+-  final ValueChanged<String> onSave;
++  final Future<void> Function(String) onSave;
+   final VoidCallback onComplete;
+ 
+   @override
+@@ -22,6 +23,7 @@ class _NewPasswordViewState extends State<NewPasswordView> {
+   final _form = GlobalKey<FormState>();
+   final _password = TextEditingController();
+   final _repeat = TextEditingController();
++  bool _saving = false;
+ 
+   @override
+   void dispose() {
+@@ -31,15 +33,29 @@ class _NewPasswordViewState extends State<NewPasswordView> {
+   }
+ 
+   Future<void> _save() async {
+-    if (!_form.currentState!.validate()) return;
++    if (_saving || !_form.currentState!.validate()) return;
+     FocusScope.of(context).unfocus();
+-    widget.onSave(_password.text);
++    setState(() => _saving = true);
++    try {
++      await widget.onSave(_password.text);
++    } catch (error) {
++      if (!mounted) return;
++      final message =
++          error is FirebaseAuthException &&
++              error.code == 'requires-recent-login'
++          ? 'Log in again before changing your password.'
++          : 'Could not change the password. Try again.';
++      ScaffoldMessenger.of(context)
++          .showSnackBar(SnackBar(content: Text(message)));
++      setState(() => _saving = false);
++      return;
++    }
++    if (!mounted) return;
+     await showDialog<void>(
+       context: context,
+       barrierDismissible: false,
+       builder: (dialogContext) => AlertDialog(
+         title: const Text('Password changed'),
+-        content: const Text('You can log in with it now.'),
+         actions: [
+           TextButton(
+             onPressed: () => Navigator.pop(dialogContext),
+@@ -86,7 +102,10 @@ class _NewPasswordViewState extends State<NewPasswordView> {
+             onFieldSubmitted: (_) => _save(),
+           ),
+           const SizedBox(height: AppSpacing.large),
+-          FilledButton(onPressed: _save, child: const Text('Save')),
++          FilledButton(
++            onPressed: _saving ? null : _save,
++            child: const Text('Save'),
++          ),
+         ],
+       ),
+     );
+diff --git a/lib/features/instructor/viewmodels/instructor_view_model.dart b/lib/features/instructor/viewmodels/instructor_view_model.dart
+index 30f77a9..4d95b0d 100644
+--- a/lib/features/instructor/viewmodels/instructor_view_model.dart
++++ b/lib/features/instructor/viewmodels/instructor_view_model.dart
+@@ -1,124 +1,78 @@
+-import 'dart:math';
++import 'dart:async';
+ 
+ import 'package:flutter/foundation.dart';
+ 
++import '../../../data/models/course_member.dart';
+ import '../../../data/models/instructor_course.dart';
++import '../../../data/models/instructor_question.dart';
++import '../../../data/repositories/instructor_repository.dart';
+ 
+ class InstructorViewModel extends ChangeNotifier {
+-  final _random = Random();
+-  final _courses = <String, InstructorCourse>{
+-    'XK7-29Q': InstructorCourse(
+-      title: 'CS310 Mobile App Dev',
+-      description: 'Flutter and Dart basics and a team project.',
+-      joinCode: 'XK7-29Q',
+-      studentCount: 24,
+-      questions: [
+-        InstructorQuestion(
+-          title: 'Widget types',
+-          topic: 'Widgets',
+-          prompt:
+-              'What is the difference between a StatelessWidget and '
+-              'a StatefulWidget?',
+-        ),
+-        InstructorQuestion(
+-          title: 'Widget tree',
+-          topic: 'Widgets',
+-          prompt: 'How does Flutter use the widget tree to build a screen?',
+-          recipients: {1, 2, 5, 6, 7},
+-        ),
+-      ],
+-    ),
+-    'QP4-81M': InstructorCourse(
+-      title: 'CS204 Advanced Programming',
+-      description: 'Programming techniques and data structures.',
+-      joinCode: 'QP4-81M',
+-      studentCount: 31,
+-      questions: [
+-        for (final (title, prompt) in const [
+-          ('Complexity', 'Compare the cost of linear and binary search.'),
+-          ('Recursion', 'What is the base case of a recursive function?'),
+-          ('Lists', 'Compare arrays and linked lists.'),
+-          ('Trees', 'Explain an in-order traversal.'),
+-          ('Hashing', 'How can a hash table handle collisions?'),
+-        ])
+-          InstructorQuestion(
+-            title: title,
+-            topic: 'Data structures',
+-            prompt: prompt,
+-          ),
+-      ],
+-    ),
+-    'LM3-55T': InstructorCourse(
+-      title: 'IF100 Computational Approaches',
+-      description: 'An introduction to computational thinking.',
+-      joinCode: 'LM3-55T',
+-      studentCount: 48,
+-      questions: [
+-        for (final (title, prompt) in const [
+-          ('Algorithms', 'Describe an algorithm for sorting three numbers.'),
+-          ('Abstraction', 'Give an example of abstraction in software.'),
+-          ('Loops', 'Compare a while loop and a for loop.'),
+-          ('Conditionals', 'When would you use an else branch?'),
+-          ('Functions', 'What is a return value?'),
+-          ('Debugging', 'How would you locate an off-by-one error?'),
+-          ('Inputs', 'What makes a useful test input?'),
+-          ('Data types', 'Compare integers and strings.'),
+-        ])
+-          InstructorQuestion(
+-            title: title,
+-            topic: 'Programming',
+-            prompt: prompt,
+-          ),
+-      ],
+-    ),
+-  };
++  InstructorViewModel(this._repository) {
++    _listenToCourses();
++  }
+ 
+-  List<InstructorCourse> get courses => List.unmodifiable(_courses.values);
++  final InstructorRepository _repository;
++  StreamSubscription<List<InstructorCourse>>? _subscription;
++  List<InstructorCourse> _courses = const [];
+ 
+-  InstructorCourse courseFor(String joinCode) => _courses[joinCode]!;
++  bool loading = true;
++  String? error;
+ 
+-  InstructorCourse createCourse(String title, String description) {
+-    final joinCode = _generateJoinCode();
+-    final course = InstructorCourse(
+-      title: title.trim(),
+-      description: description.trim(),
+-      joinCode: joinCode,
+-      studentCount: 0,
+-    );
+-    _courses[joinCode] = course;
++  List<InstructorCourse> get courses => _courses;
++
++  InstructorCourse? courseFor(String id) {
++    return _courses.where((course) => course.joinCode == id).firstOrNull;
++  }
++
++  void retry() {
++    _subscription?.cancel();
++    loading = true;
++    error = null;
++    _listenToCourses();
+     notifyListeners();
+-    return course;
+   }
+ 
+-  void addQuestion(
+-    String joinCode, {
+-    required String topic,
+-    required String prompt,
+-    required Set<int>? recipients,
+-  }) {
+-    final course = courseFor(joinCode);
+-    _courses[joinCode] = course.withQuestion(
+-      InstructorQuestion(
+-        title: prompt.trim(),
+-        topic: topic.trim(),
+-        prompt: prompt.trim(),
+-        recipients: recipients,
+-      ),
++  void _listenToCourses() {
++    _subscription = _repository.watchCourses().listen(
++      (courses) {
++        _courses = List.unmodifiable(courses);
++        loading = false;
++        error = null;
++        notifyListeners();
++      },
++      onError: (Object failure) {
++        loading = false;
++        error = 'Courses could not be loaded.';
++        notifyListeners();
++      },
+     );
+-    notifyListeners();
+   }
+ 
+-  String _generateJoinCode() {
+-    const characters = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+-    String group() => List.generate(
+-      3,
+-      (_) => characters[_random.nextInt(characters.length)],
+-    ).join();
++  Stream<List<InstructorQuestion>> watchQuestions(String courseId) =>
++      _repository.watchQuestions(courseId);
++
++  Stream<List<CourseMember>> watchMembers(String courseId) =>
++      _repository.watchMembers(courseId);
++
++  Future<InstructorCourse> createCourse(String title, String description) =>
++      _repository.createCourse(title: title, description: description);
++
++  Future<void> addQuestion(
++    String courseId, {
++    required String topic,
++    required String prompt,
++    required Set<String>? recipients,
++  }) => _repository.createQuestion(
++    courseId,
++    topic: topic,
++    prompt: prompt,
++    recipientIds: recipients,
++  );
+ 
+-    String code;
+-    do {
+-      code = '${group()}-${group()}';
+-    } while (_courses.containsKey(code));
+-    return code;
++  @override
++  void dispose() {
++    _subscription?.cancel();
++    super.dispose();
+   }
+ }
+diff --git a/lib/features/instructor/views/instructor_course_view.dart b/lib/features/instructor/views/instructor_course_view.dart
+index 593a77e..b9b1501 100644
+--- a/lib/features/instructor/views/instructor_course_view.dart
++++ b/lib/features/instructor/views/instructor_course_view.dart
+@@ -1,11 +1,12 @@
+ import 'package:flutter/material.dart';
+ 
+ import '../../../app/theme/spacing.dart';
+-import '../../../data/models/instructor_course.dart';
++import '../../../data/models/instructor_question.dart';
++import '../../../shared/widgets/data_load_error.dart';
+ import '../../../shared/widgets/study_page.dart';
+ import '../viewmodels/instructor_view_model.dart';
+ 
+-class InstructorCourseView extends StatelessWidget {
++class InstructorCourseView extends StatefulWidget {
+   const InstructorCourseView({
+     super.key,
+     required this.viewModel,
+@@ -23,18 +24,34 @@ class InstructorCourseView extends StatelessWidget {
+   final VoidCallback onNewQuestion;
+   final ValueChanged<InstructorQuestion>? onAnswers;
+ 
++  @override
++  State<InstructorCourseView> createState() => _InstructorCourseViewState();
++}
++
++class _InstructorCourseViewState extends State<InstructorCourseView> {
++  late Stream<List<InstructorQuestion>> _questions = widget.viewModel
++      .watchQuestions(widget.joinCode);
++
+   @override
+   Widget build(BuildContext context) {
+     final theme = Theme.of(context);
+ 
+     return ListenableBuilder(
+-      listenable: viewModel,
++      listenable: widget.viewModel,
+       builder: (context, child) {
+-        final course = viewModel.courseFor(joinCode);
++        final course = widget.viewModel.courseFor(widget.joinCode);
++        if (course == null) {
++          return StudyPage(
++            title: 'Course',
++            onHome: widget.onHome,
++            onProfile: widget.onProfile,
++            child: const Center(child: Text('This course is unavailable.')),
++          );
++        }
+         return StudyPage(
+           title: course.title,
+-          onHome: onHome,
+-          onProfile: onProfile,
++          onHome: widget.onHome,
++          onProfile: widget.onProfile,
+           child: ListView(
+             padding: const EdgeInsets.all(AppSpacing.large),
+             children: [
+@@ -72,42 +89,56 @@ class InstructorCourseView extends StatelessWidget {
+               const SizedBox(height: AppSpacing.large),
+               Text('QUESTIONS', style: theme.textTheme.labelMedium),
+               const SizedBox(height: AppSpacing.small),
+-              if (course.questions.isEmpty) const Text('No questions yet.'),
+-              for (final (index, question) in course.questions.indexed)
+-                Card.outlined(
+-                  clipBehavior: Clip.antiAlias,
+-                  child: ListTile(
+-                    title: Text(
+-                      'Q${index + 1} ${question.title}',
+-                      style: const TextStyle(fontWeight: FontWeight.bold),
+-                      maxLines: 2,
+-                      overflow: TextOverflow.ellipsis,
+-                    ),
+-                    subtitle: Text(
+-                      [
+-                        if (question.topic.isNotEmpty) question.topic,
+-                        question.audienceLabel,
+-                      ].join(', '),
+-                    ),
+-                    onTap: () {
+-                      final openAnswers = onAnswers;
+-                      if (openAnswers != null) {
+-                        openAnswers(question);
+-                        return;
+-                      }
+-                      ScaffoldMessenger.of(context).showSnackBar(
+-                        const SnackBar(
+-                          content: Text(
+-                            'Answers are not available in this preview.',
++              StreamBuilder<List<InstructorQuestion>>(
++                stream: _questions,
++                builder: (context, snapshot) {
++                  if (snapshot.hasError) {
++                    return DataLoadError(
++                      message: 'Questions could not be loaded.',
++                      onRetry: () => setState(() {
++                        _questions = widget.viewModel.watchQuestions(
++                          widget.joinCode,
++                        );
++                      }),
++                    );
++                  }
++                  if (snapshot.connectionState == ConnectionState.waiting) {
++                    return const Center(child: CircularProgressIndicator());
++                  }
++                  final questions = snapshot.data ?? const [];
++                  if (questions.isEmpty) return const Text('No questions yet.');
++                  return Column(
++                    children: [
++                      for (final question in questions)
++                        Card.outlined(
++                          clipBehavior: Clip.antiAlias,
++                          child: ListTile(
++                            title: Text(
++                              'Q${question.number} ${question.prompt}',
++                              style: const TextStyle(
++                                fontWeight: FontWeight.bold,
++                              ),
++                              maxLines: 2,
++                              overflow: TextOverflow.ellipsis,
++                            ),
++                            subtitle: Text(
++                              [
++                                if (question.topic.isNotEmpty) question.topic,
++                                question.audienceLabel,
++                              ].join(', '),
++                            ),
++                            onTap: widget.onAnswers == null
++                                ? null
++                                : () => widget.onAnswers!(question),
+                           ),
+                         ),
+-                      );
+-                    },
+-                  ),
+-                ),
++                    ],
++                  );
++                },
++              ),
+               const SizedBox(height: AppSpacing.medium),
+               FilledButton(
+-                onPressed: onNewQuestion,
++                onPressed: widget.onNewQuestion,
+                 child: const Text('Add a question'),
+               ),
+             ],
+diff --git a/lib/features/instructor/views/instructor_home_view.dart b/lib/features/instructor/views/instructor_home_view.dart
+index d89ffeb..b7af861 100644
+--- a/lib/features/instructor/views/instructor_home_view.dart
++++ b/lib/features/instructor/views/instructor_home_view.dart
+@@ -1,8 +1,10 @@
+ import 'package:flutter/material.dart';
++import 'package:provider/provider.dart';
+ 
+ import '../../../app/theme/spacing.dart';
+ import '../../../data/models/instructor_course.dart';
+ import '../../../shared/widgets/profile_photo.dart';
++import '../../../shared/widgets/data_load_error.dart';
+ import '../../../shared/widgets/study_page.dart';
+ import '../../auth/viewmodels/login_view_model.dart';
+ import '../viewmodels/instructor_view_model.dart';
+@@ -11,7 +13,6 @@ class InstructorHomeView extends StatelessWidget {
+   const InstructorHomeView({
+     super.key,
+     required this.auth,
+-    required this.viewModel,
+     required this.onHome,
+     required this.onProfile,
+     required this.onNewCourse,
+@@ -19,7 +20,6 @@ class InstructorHomeView extends StatelessWidget {
+   });
+ 
+   final LoginViewModel auth;
+-  final InstructorViewModel viewModel;
+   final VoidCallback onHome;
+   final VoidCallback onProfile;
+   final VoidCallback onNewCourse;
+@@ -28,6 +28,7 @@ class InstructorHomeView extends StatelessWidget {
+   @override
+   Widget build(BuildContext context) {
+     final theme = Theme.of(context);
++    final viewModel = context.watch<InstructorViewModel>();
+     return StudyPage(
+       title: 'My courses',
+       showBack: false,
+@@ -38,7 +39,7 @@ class InstructorHomeView extends StatelessWidget {
+         children: [
+           Expanded(
+             child: ListenableBuilder(
+-              listenable: Listenable.merge([auth, viewModel]),
++              listenable: auth,
+               builder: (context, child) {
+                 final profile = auth.activeProfile;
+                 if (profile == null) return const SizedBox.shrink();
+@@ -66,22 +67,33 @@ class InstructorHomeView extends StatelessWidget {
+                       ],
+                     ),
+                     const SizedBox(height: AppSpacing.large),
+-                    for (final course in viewModel.courses)
+-                      Card.outlined(
+-                        clipBehavior: Clip.antiAlias,
+-                        child: ListTile(
+-                          title: Text(
+-                            course.title,
+-                            style: const TextStyle(fontWeight: FontWeight.bold),
+-                          ),
+-                          subtitle: Text(
+-                            'Code: ${course.joinCode}\n'
+-                            '${course.studentCount} students, '
+-                            '${course.questions.length} questions',
++                    if (viewModel.loading)
++                      const Center(child: CircularProgressIndicator())
++                    else if (viewModel.error case final message?)
++                      DataLoadError(message: message, onRetry: viewModel.retry)
++                    else if (viewModel.courses.isEmpty)
++                      const Text(
++                        'No courses yet. Create a course to get started.',
++                      )
++                    else
++                      for (final course in viewModel.courses)
++                        Card.outlined(
++                          clipBehavior: Clip.antiAlias,
++                          child: ListTile(
++                            title: Text(
++                              course.title,
++                              style: const TextStyle(
++                                fontWeight: FontWeight.bold,
++                              ),
++                            ),
++                            subtitle: Text(
++                              'Code: ${course.joinCode}\n'
++                              '${course.studentCount} students, '
++                              '${course.questionCount} questions',
++                            ),
++                            onTap: () => onOpenCourse(course),
+                           ),
+-                          onTap: () => onOpenCourse(course),
+                         ),
+-                      ),
+                   ],
+                 );
+               },
+diff --git a/lib/features/instructor/views/new_course_view.dart b/lib/features/instructor/views/new_course_view.dart
+index 34ae909..4b8898a 100644
+--- a/lib/features/instructor/views/new_course_view.dart
++++ b/lib/features/instructor/views/new_course_view.dart
+@@ -1,6 +1,8 @@
+ import 'package:flutter/material.dart';
+ 
+ import '../../../app/theme/spacing.dart';
++import '../../../data/models/instructor_course.dart';
++import '../../../data/repositories/instructor_repository.dart';
+ import '../../../shared/widgets/my_text_field.dart';
+ import '../../../shared/widgets/study_page.dart';
+ import '../viewmodels/instructor_view_model.dart';
+@@ -25,6 +27,7 @@ class _NewCourseViewState extends State<NewCourseView> {
+   final _form = GlobalKey<FormState>();
+   final _title = TextEditingController();
+   final _description = TextEditingController();
++  bool _saving = false;
+ 
+   @override
+   void dispose() {
+@@ -34,12 +37,26 @@ class _NewCourseViewState extends State<NewCourseView> {
+   }
+ 
+   Future<void> _create() async {
+-    if (!_form.currentState!.validate()) return;
++    if (_saving || !_form.currentState!.validate()) return;
+     FocusScope.of(context).unfocus();
+-    final course = widget.viewModel.createCourse(
+-      _title.text,
+-      _description.text,
+-    );
++    setState(() => _saving = true);
++    final InstructorCourse course;
++    try {
++      course = await widget.viewModel.createCourse(
++        _title.text,
++        _description.text,
++      );
++    } catch (error) {
++      if (!mounted) return;
++      final message = error is CourseDataException
++          ? error.message
++          : 'Could not save the course. Check your connection and try again.';
++      ScaffoldMessenger.of(context)
++          .showSnackBar(SnackBar(content: Text(message)));
++      setState(() => _saving = false);
++      return;
++    }
++    if (!mounted) return;
+     await showDialog<void>(
+       context: context,
+       barrierDismissible: false,
+@@ -84,7 +101,10 @@ class _NewCourseViewState extends State<NewCourseView> {
+             maxLines: 4,
+           ),
+           const SizedBox(height: AppSpacing.large),
+-          FilledButton(onPressed: _create, child: const Text('Create')),
++          FilledButton(
++            onPressed: _saving ? null : _create,
++            child: Text(_saving ? 'Creating…' : 'Create'),
++          ),
+         ],
+       ),
+     );
+diff --git a/lib/features/instructor/views/new_question_view.dart b/lib/features/instructor/views/new_question_view.dart
+index aba15bf..3b45000 100644
+--- a/lib/features/instructor/views/new_question_view.dart
++++ b/lib/features/instructor/views/new_question_view.dart
+@@ -1,6 +1,9 @@
+ import 'package:flutter/material.dart';
+ 
+ import '../../../app/theme/spacing.dart';
++import '../../../data/models/course_member.dart';
++import '../../../data/repositories/instructor_repository.dart';
++import '../../../shared/widgets/data_load_error.dart';
+ import '../../../shared/widgets/my_text_field.dart';
+ import '../../../shared/widgets/study_page.dart';
+ import '../viewmodels/instructor_view_model.dart';
+@@ -29,7 +32,11 @@ class _NewQuestionViewState extends State<NewQuestionView> {
+   final _form = GlobalKey<FormState>();
+   final _topic = TextEditingController();
+   final _question = TextEditingController();
+-  final _selectedStudents = <int>{};
++  final _selectedStudents = <String>{};
++  late Stream<List<CourseMember>> _members = widget.viewModel.watchMembers(
++    widget.joinCode,
++  );
++  bool _saving = false;
+   _Audience _audience = _Audience.all;
+   String? _audienceError;
+ 
+@@ -40,7 +47,8 @@ class _NewQuestionViewState extends State<NewQuestionView> {
+     super.dispose();
+   }
+ 
+-  void _send() {
++  Future<void> _send() async {
++    if (_saving) return;
+     final validPrompt = _form.currentState!.validate();
+     final missingStudents =
+         _audience == _Audience.selected && _selectedStudents.isEmpty;
+@@ -49,21 +57,34 @@ class _NewQuestionViewState extends State<NewQuestionView> {
+     });
+     if (!validPrompt || missingStudents) return;
+ 
+-    widget.viewModel.addQuestion(
+-      widget.joinCode,
+-      topic: _topic.text,
+-      prompt: _question.text,
+-      recipients: _audience == _Audience.all ? null : _selectedStudents,
+-    );
++    FocusScope.of(context).unfocus();
++    setState(() => _saving = true);
++    try {
++      await widget.viewModel.addQuestion(
++        widget.joinCode,
++        topic: _topic.text,
++        prompt: _question.text,
++        recipients: _audience == _Audience.all ? null : _selectedStudents,
++      );
++    } catch (error) {
++      if (!mounted) return;
++      final message = error is CourseDataException
++          ? error.message
++          : 'Could not save the question. Check your connection and try again.';
++      ScaffoldMessenger.of(context)
++          .showSnackBar(SnackBar(content: Text(message)));
++      setState(() => _saving = false);
++      return;
++    }
++    if (!mounted) return;
+     Navigator.pop(context);
++    ScaffoldMessenger.of(context)
++        .showSnackBar(const SnackBar(content: Text('Question saved.')));
+   }
+ 
+   @override
+   Widget build(BuildContext context) {
+     final theme = Theme.of(context);
+-    final studentCount = widget.viewModel
+-        .courseFor(widget.joinCode)
+-        .studentCount;
+     final audienceError = _audienceError;
+ 
+     return StudyPage(
+@@ -108,44 +129,60 @@ class _NewQuestionViewState extends State<NewQuestionView> {
+                   title: Text('All students in the course'),
+                   contentPadding: EdgeInsets.zero,
+                 ),
+-                RadioListTile<_Audience>(
++                const RadioListTile<_Audience>(
+                   value: _Audience.selected,
+-                  enabled: studentCount != 0,
+-                  title: const Text('Only the students I pick'),
+-                  subtitle: studentCount == 0
+-                      ? const Text('No students have joined yet.')
+-                      : null,
++                  title: Text('Only the students I pick'),
+                   contentPadding: EdgeInsets.zero,
+                 ),
+               ],
+             ),
+           ),
+           if (_audience == _Audience.selected)
+-            ConstrainedBox(
+-              constraints: const BoxConstraints(maxHeight: 240),
+-              child: ListView.builder(
+-                shrinkWrap: true,
+-                primary: false,
+-                itemCount: studentCount,
+-                itemBuilder: (context, index) {
+-                  final number = index + 1;
+-                  return CheckboxListTile(
+-                    title: Text('Student $number'),
+-                    value: _selectedStudents.contains(number),
+-                    controlAffinity: ListTileControlAffinity.leading,
+-                    onChanged: (checked) {
+-                      setState(() {
+-                        if (checked == true) {
+-                          _selectedStudents.add(number);
+-                        } else {
+-                          _selectedStudents.remove(number);
+-                        }
+-                        _audienceError = null;
+-                      });
+-                    },
++            StreamBuilder<List<CourseMember>>(
++              stream: _members,
++              builder: (context, snapshot) {
++                if (snapshot.hasError) {
++                  return DataLoadError(
++                    message: 'Students could not be loaded.',
++                    onRetry: () => setState(() {
++                      _members = widget.viewModel.watchMembers(widget.joinCode);
++                    }),
+                   );
+-                },
+-              ),
++                }
++                if (snapshot.connectionState == ConnectionState.waiting) {
++                  return const Center(child: CircularProgressIndicator());
++                }
++                final members = snapshot.data ?? const [];
++                if (members.isEmpty) {
++                  return const Text('No students have joined yet.');
++                }
++                return ConstrainedBox(
++                  constraints: const BoxConstraints(maxHeight: 240),
++                  child: ListView.builder(
++                    shrinkWrap: true,
++                    primary: false,
++                    itemCount: members.length,
++                    itemBuilder: (context, index) {
++                      final member = members[index];
++                      return CheckboxListTile(
++                        title: Text(member.displayName),
++                        value: _selectedStudents.contains(member.uid),
++                        controlAffinity: ListTileControlAffinity.leading,
++                        onChanged: (checked) {
++                          setState(() {
++                            if (checked == true) {
++                              _selectedStudents.add(member.uid);
++                            } else {
++                              _selectedStudents.remove(member.uid);
++                            }
++                            _audienceError = null;
++                          });
++                        },
++                      );
++                    },
++                  ),
++                );
++              },
+             ),
+           if (audienceError != null)
+             Text(
+@@ -155,7 +192,10 @@ class _NewQuestionViewState extends State<NewQuestionView> {
+               ),
+             ),
+           const SizedBox(height: AppSpacing.large),
+-          FilledButton(onPressed: _send, child: const Text('Send to students')),
++          FilledButton(
++            onPressed: _saving ? null : _send,
++            child: Text(_saving ? 'Saving…' : 'Send to students'),
++          ),
+         ],
+       ),
+     );
+diff --git a/lib/features/profile/views/profile_view.dart b/lib/features/profile/views/profile_view.dart
+index bc29e82..b380904 100644
+--- a/lib/features/profile/views/profile_view.dart
++++ b/lib/features/profile/views/profile_view.dart
+@@ -100,7 +100,7 @@ class _EditProfileDialog extends StatefulWidget {
+   const _EditProfileDialog({required this.profile, required this.onSave});
+ 
+   final StudyProfile profile;
+-  final void Function(String name, String photoUrl) onSave;
++  final Future<void> Function(String name, String photoUrl) onSave;
+ 
+   @override
+   State<_EditProfileDialog> createState() => _EditProfileDialogState();
+@@ -130,10 +130,25 @@ class _EditProfileDialogState extends State<_EditProfileDialog> {
+     return null;
+   }
+ 
+-  void _save() {
+-    if (!_form.currentState!.validate()) return;
+-    widget.onSave(_name.text, _photo.text);
+-    Navigator.pop(context);
++  bool _saving = false;
++  String? _saveError;
++
++  Future<void> _save() async {
++    if (_saving || !_form.currentState!.validate()) return;
++    setState(() {
++      _saving = true;
++      _saveError = null;
++    });
++    try {
++      await widget.onSave(_name.text, _photo.text);
++      if (mounted) Navigator.pop(context);
++    } catch (_) {
++      if (!mounted) return;
++      setState(() {
++        _saving = false;
++        _saveError = 'Could not save the profile. Try again.';
++      });
++    }
+   }
+ 
+   @override
+@@ -164,6 +179,7 @@ class _EditProfileDialogState extends State<_EditProfileDialog> {
+               textInputAction: TextInputAction.done,
+               onFieldSubmitted: (_) => _save(),
+             ),
++            if (_saveError case final message?) Text(message),
+           ],
+         ),
+       ),
+@@ -172,7 +188,10 @@ class _EditProfileDialogState extends State<_EditProfileDialog> {
+           onPressed: () => Navigator.pop(context),
+           child: const Text('Cancel'),
+         ),
+-        FilledButton(onPressed: _save, child: const Text('Save')),
++        FilledButton(
++          onPressed: _saving ? null : _save,
++          child: const Text('Save'),
++        ),
+       ],
+     );
+   }
+diff --git a/lib/features/questions/instructor_answers_screen.dart b/lib/features/questions/instructor_answers_screen.dart
+index 8927311..47073c0 100644
+--- a/lib/features/questions/instructor_answers_screen.dart
++++ b/lib/features/questions/instructor_answers_screen.dart
+@@ -73,21 +73,23 @@ class _InstructorAnswersScreenState extends State<InstructorAnswersScreen> {
+           ),
+ 
+           Expanded(
+-            child: ListView.builder(
+-              padding: const EdgeInsets.only(left: 16, right: 16),
+-              itemCount: widget.answers.length,
+-              itemBuilder: (BuildContext context, int index) {
+-                final StudentAnswer answer = widget.answers[index];
+-                return CourseCard(
+-                  title: answer.studentName,
+-                  subtitle: answer.sentAt,
+-                  trailing: answer.statusLabel(),
+-                  onTap: () {
+-                    _openAnswer(answer);
+-                  },
+-                );
+-              },
+-            ),
++            child: widget.answers.isEmpty
++                ? const Center(child: Text('No answers yet.'))
++                : ListView.builder(
++                    padding: const EdgeInsets.only(left: 16, right: 16),
++                    itemCount: widget.answers.length,
++                    itemBuilder: (BuildContext context, int index) {
++                      final StudentAnswer answer = widget.answers[index];
++                      return CourseCard(
++                        title: answer.studentName,
++                        subtitle: answer.sentAt,
++                        trailing: answer.statusLabel(),
++                        onTap: () {
++                          _openAnswer(answer);
++                        },
++                      );
++                    },
++                  ),
+           ),
+ 
+           const Padding(
+diff --git a/lib/features/settings/settings_screen.dart b/lib/features/settings/settings_screen.dart
+index 07439f7..d6c7a0d 100644
+--- a/lib/features/settings/settings_screen.dart
++++ b/lib/features/settings/settings_screen.dart
+@@ -284,7 +284,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
+                     }
+                     ScaffoldMessenger.of(context).showSnackBar(
+                       const SnackBar(
+-                        content: Text('Account deleted. Goes back to S1.'),
++                        content: Text(
++                          'Account deletion is unavailable in this version.',
++                        ),
+                       ),
+                     );
+                   },
+diff --git a/lib/features/student/data/student_profile.dart b/lib/features/student/data/student_profile.dart
+index 0cd2ad6..bb4e2cd 100644
+--- a/lib/features/student/data/student_profile.dart
++++ b/lib/features/student/data/student_profile.dart
+@@ -1,3 +1,7 @@
++import '../../../data/models/flashcard.dart';
++
++export '../../../data/models/flashcard.dart';
++
+ class SelectedCourse {
+   String courseCode;
+   String courseName;
+@@ -5,12 +9,6 @@ class SelectedCourse {
+   SelectedCourse(this.courseCode, this.courseName, this.status);
+ }
+ 
+-class Flashcard {
+-  String question;
+-  String answer;
+-  Flashcard(this.question, this.answer);
+-}
+-
+ class Profile {
+   String? photoURL;
+   String displayName = "Kaan";
+diff --git a/lib/firebase_options.dart b/lib/firebase_options.dart
+new file mode 100644
+index 0000000..eb24873
+--- /dev/null
++++ b/lib/firebase_options.dart
+@@ -0,0 +1,7 @@
++import 'package:firebase_core/firebase_core.dart';
++
++// Replace this file by running flutterfire configure for the shared project.
++// A null value also permits Android/iOS native Firebase configuration.
++abstract final class DefaultFirebaseOptions {
++  static FirebaseOptions? get currentPlatform => null;
++}
+diff --git a/lib/main.dart b/lib/main.dart
+index 4ca4da4..c05db1f 100644
+--- a/lib/main.dart
++++ b/lib/main.dart
+@@ -1,7 +1,59 @@
++import 'package:cloud_firestore/cloud_firestore.dart';
++import 'package:firebase_auth/firebase_auth.dart';
++import 'package:firebase_core/firebase_core.dart';
++import 'package:flutter/foundation.dart';
+ import 'package:flutter/material.dart';
+ 
+ import 'app/app.dart';
++import 'data/services/firebase_session_service.dart';
++import 'data/services/firestore_instructor_repository.dart';
++import 'firebase_options.dart';
+ 
+-void main() {
+-  runApp(const StudyTrackApp());
++Future<void> main() async {
++  WidgetsFlutterBinding.ensureInitialized();
++  try {
++    const local = bool.fromEnvironment('USE_FIREBASE_EMULATORS');
++    if (local && !kDebugMode) {
++      throw StateError(
++        'Firebase emulators are available in debug builds only.',
++      );
++    }
++    final app = local
++        ? await Firebase.initializeApp(demoProjectId: 'demo-studytrack')
++        : await Firebase.initializeApp(
++            options: DefaultFirebaseOptions.currentPlatform,
++          );
++    final auth = FirebaseAuth.instanceFor(app: app);
++    final database = FirebaseFirestore.instanceFor(app: app);
++    if (local) {
++      await auth.useAuthEmulator('localhost', 9099);
++      database.settings = const Settings(persistenceEnabled: false);
++      database.useFirestoreEmulator('localhost', 8080);
++    }
++    runApp(
++      StudyTrackApp(
++        sessionService: FirebaseSessionService(auth, database),
++        repositoryFor: (uid) => FirestoreInstructorRepository(database, uid),
++      ),
++    );
++  } catch (error) {
++    debugPrint('Firebase setup failed: $error');
++    runApp(
++      const MaterialApp(
++        debugShowCheckedModeBanner: false,
++        home: Scaffold(
++          body: Center(
++            child: Padding(
++              padding: EdgeInsets.all(24),
++              child: Text(
++                'Firebase could not start. Configure the StudyTrack Firebase '
++                'project and restart the app.',
++                textAlign: TextAlign.center,
++              ),
++            ),
++          ),
++        ),
++      ),
++    );
++  }
+ }
+diff --git a/lib/shared/models/question.dart b/lib/shared/models/question.dart
+index bebf619..952ef1a 100644
+--- a/lib/shared/models/question.dart
++++ b/lib/shared/models/question.dart
+@@ -1,3 +1,5 @@
++import '../../data/models/document_fields.dart';
++
+ class Question {
+   Question({
+     required this.code,
+@@ -25,15 +27,15 @@ class Question {
+ 
+   factory Question.fromJson(Map<String, dynamic> json) {
+     return Question(
+-      code: json['code'] as String,
+-      title: json['title'] as String,
+-      topic: json['topic'] as String,
+-      text: json['text'] as String,
+-      status: json['status'] as String,
+-      myAnswer: (json['myAnswer'] ?? '') as String,
+-      grade: (json['grade'] ?? '') as String,
+-      comments: (json['comments'] ?? '') as String,
+-      gradedBy: (json['gradedBy'] ?? '') as String,
++      code: storedTextField(json['code']),
++      title: storedTextField(json['title'], fallback: 'Untitled question'),
++      topic: storedTextField(json['topic']),
++      text: storedTextField(json['text']),
++      status: storedTextField(json['status'], fallback: 'To do'),
++      myAnswer: storedTextField(json['myAnswer']),
++      grade: storedTextField(json['grade']),
++      comments: storedTextField(json['comments']),
++      gradedBy: storedTextField(json['gradedBy']),
+     );
+   }
+ 
+diff --git a/lib/shared/models/student_answer.dart b/lib/shared/models/student_answer.dart
+index aa8f7f1..0ac3f48 100644
+--- a/lib/shared/models/student_answer.dart
++++ b/lib/shared/models/student_answer.dart
+@@ -1,3 +1,5 @@
++import '../../data/models/document_fields.dart';
++
+ class StudentAnswer {
+   StudentAnswer({
+     required this.studentName,
+@@ -14,6 +16,24 @@ class StudentAnswer {
+   String grade;
+   String comments;
+ 
++  factory StudentAnswer.fromJson(Map<String, Object?> json) {
++    return StudentAnswer(
++      studentName: storedTextField(json['studentName'], fallback: 'Student'),
++      sentAt: storedTextField(json['sentAt']),
++      answerText: storedTextField(json['answerText']),
++      grade: storedTextField(json['grade']),
++      comments: storedTextField(json['comments']),
++    );
++  }
++
++  Map<String, Object?> toJson() => {
++    'studentName': studentName,
++    'sentAt': sentAt,
++    'answerText': answerText,
++    'grade': grade,
++    'comments': comments,
++  };
++
+   String statusLabel() {
+     if (grade.isEmpty) {
+       return 'Not graded';
+diff --git a/lib/shared/widgets/custom_app_bar.dart b/lib/shared/widgets/custom_app_bar.dart
+index e2b9d4e..47a8639 100644
+--- a/lib/shared/widgets/custom_app_bar.dart
++++ b/lib/shared/widgets/custom_app_bar.dart
+@@ -12,10 +12,12 @@ class CustomAppBar {
+       title: Text(title),
+       actions: [
+         IconButton(
++          tooltip: 'Home',
+           onPressed: onHome ?? AppNav.goHome,
+           icon: const Icon(Icons.home),
+         ),
+         IconButton(
++          tooltip: 'Profile',
+           onPressed: onProfile ?? AppNav.openProfile,
+           icon: const Icon(Icons.person),
+         ),
+diff --git a/lib/shared/widgets/data_load_error.dart b/lib/shared/widgets/data_load_error.dart
+new file mode 100644
+index 0000000..79cd1d6
+--- /dev/null
++++ b/lib/shared/widgets/data_load_error.dart
+@@ -0,0 +1,28 @@
++import 'package:flutter/material.dart';
++
++import '../../app/theme/spacing.dart';
++
++class DataLoadError extends StatelessWidget {
++  const DataLoadError({
++    super.key,
++    required this.message,
++    required this.onRetry,
++  });
++
++  final String message;
++  final VoidCallback onRetry;
++
++  @override
++  Widget build(BuildContext context) {
++    return Padding(
++      padding: const EdgeInsets.all(AppSpacing.medium),
++      child: Column(
++        mainAxisSize: MainAxisSize.min,
++        children: [
++          Text(message, textAlign: TextAlign.center),
++          TextButton(onPressed: onRetry, child: const Text('Try again')),
++        ],
++      ),
++    );
++  }
++}
+diff --git a/pubspec.yaml b/pubspec.yaml
+index 15c9d4c..b971c6c 100644
+--- a/pubspec.yaml
++++ b/pubspec.yaml
+@@ -35,6 +35,10 @@ dependencies:
+   # Use with the CupertinoIcons class for iOS style icons.
+   cupertino_icons: ^1.0.8
+   shared_preferences: ^2.5.6
++  firebase_core: ^5.3.0
++  firebase_auth: ^7.2.0
++  cloud_firestore: ^7.3.0
++  provider: ^6.1.5+1
+ 
+ dev_dependencies:
+   flutter_test:
+diff --git a/test/widget_test.dart b/test/widget_test.dart
+index cf2cf13..f833b9d 100644
+--- a/test/widget_test.dart
++++ b/test/widget_test.dart
+@@ -1,12 +1,50 @@
++import 'package:firebase_auth/firebase_auth.dart';
+ import 'package:flutter/material.dart';
+ import 'package:flutter_test/flutter_test.dart';
+ 
+ import 'package:studytrack/app/app.dart';
++import 'package:studytrack/data/models/study_profile.dart';
++import 'package:studytrack/data/services/firebase_session_service.dart';
+ import 'package:studytrack/features/auth/viewmodels/login_view_model.dart';
+ 
++class _TestSession implements FirebaseSessionService {
++  @override
++  Stream<User?> get sessionChanges => Stream.value(null);
++
++  @override
++  Stream<StudyProfile> watchProfile(User user) => const Stream.empty();
++
++  @override
++  Future<void> signIn(String email, String password) async {
++    throw FirebaseAuthException(code: 'invalid-credential');
++  }
++
++  @override
++  Future<void> changePassword(String password) async {}
++
++  @override
++  Future<void> sendPasswordReset(String email) async {}
++
++  @override
++  Future<void> signOut() async {}
++
++  @override
++  Future<void> updateProfile(String uid, String name, String photoUrl) async {}
++}
++
++Widget _buildApp() => StudyTrackApp(
++  sessionService: _TestSession(),
++  repositoryFor: (_) => throw StateError('No instructor is signed in.'),
++);
++
+ void main() {
+   group('LoginViewModel', () {
+-    final viewModel = LoginViewModel();
++    late LoginViewModel viewModel;
++
++    setUp(() {
++      viewModel = LoginViewModel(_TestSession());
++    });
++    tearDown(() => viewModel.dispose());
+ 
+     test('validates email', () {
+       expect(viewModel.validateEmail(''), 'Enter your email.');
+@@ -23,8 +61,9 @@ void main() {
+     });
+   });
+ 
+-  testWidgets('shows login screen', (tester) async {
+-    await tester.pumpWidget(const StudyTrackApp());
++  testWidgets('shows login screen after auth state loads', (tester) async {
++    await tester.pumpWidget(_buildApp());
++    await tester.pumpAndSettle();
+ 
+     expect(find.text('StudyTrack'), findsOneWidget);
+     expect(find.text('Email'), findsOneWidget);
+@@ -33,7 +72,8 @@ void main() {
+   });
+ 
+   testWidgets('shows validation errors for empty form', (tester) async {
+-    await tester.pumpWidget(const StudyTrackApp());
++    await tester.pumpWidget(_buildApp());
++    await tester.pumpAndSettle();
+ 
+     await tester.tap(find.widgetWithText(FilledButton, 'Log in'));
+     await tester.pump();
+@@ -42,27 +82,16 @@ void main() {
+     expect(find.text('Enter your password.'), findsOneWidget);
+   });
+ 
+-  testWidgets('shows error for wrong credentials', (tester) async {
+-    await tester.pumpWidget(const StudyTrackApp());
++  testWidgets('shows error for Firebase invalid credentials', (tester) async {
++    await tester.pumpWidget(_buildApp());
++    await tester.pumpAndSettle();
+ 
+     final fields = find.byType(TextFormField);
+     await tester.enterText(fields.at(0), 'student@example.com');
+     await tester.enterText(fields.at(1), 'wrong');
+     await tester.tap(find.widgetWithText(FilledButton, 'Log in'));
+-    await tester.pump();
++    await tester.pumpAndSettle();
+ 
+     expect(find.text('Wrong email or password. Try again.'), findsOneWidget);
+   });
+-
+-  testWidgets('signs in with demo account', (tester) async {
+-    await tester.pumpWidget(const StudyTrackApp());
+-
+-    final fields = find.byType(TextFormField);
+-    await tester.enterText(fields.at(0), 'student@example.com');
+-    await tester.enterText(fields.at(1), 'StudyTrack123');
+-    await tester.tap(find.widgetWithText(FilledButton, 'Log in'));
+-    await tester.pump();
+-
+-    expect(find.text('Demo login successful.'), findsOneWidget);
+-  });
+ }
